@@ -131,6 +131,9 @@ public sealed class XamlTypeResolver
         return true;
     }
 
+    /// <summary>Un assemblage par son nom : déjà chargé, ou cherché dans les répertoires sondés.</summary>
+    public Assembly? LoadAssembly(string name) => FindAssembly(name);
+
     private Assembly? FindAssembly(string name)
     {
         foreach (var asm in _assemblies)

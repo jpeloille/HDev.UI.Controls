@@ -94,6 +94,7 @@ public sealed class ControlCatalog
         c.Add<HDevListView>(nav, "Liste", ("Width", "220"), ("Height", "200"));
 
         const string data = "Données et planification";
+        c.Add<HDev.UI.DataGrid.HDevDataGrid>(data, "Grille de données", ("Width", "520"), ("Height", "260"));
         c.Add<HDevGantt>(data, "Gantt", ("Width", "600"), ("Height", "300"));
         c.Add<HDevScheduler>(data, "Planning", ("Width", "600"), ("Height", "360"));
         c.Add<HDevRoster>(data, "Roster", ("Width", "600"), ("Height", "300"));

@@ -352,6 +352,12 @@ public class HDevComboBox : Control
     public HDevComboBoxProperties Properties => _properties;
 
     /// <summary>
+    /// Items de la liste (raccourci de <c>Properties.Items</c>), remplissables en XAML :
+    /// <c>&lt;hdev:HDevComboBox.Items&gt;&lt;x:String&gt;Paris&lt;/x:String&gt;…</c>
+    /// </summary>
+    public HDevComboBoxItemCollection Items => _properties.Items;
+
+    /// <summary>
     /// Valeur de l'éditeur (équivalent à EditValue)
     /// </summary>
     public object? EditValue

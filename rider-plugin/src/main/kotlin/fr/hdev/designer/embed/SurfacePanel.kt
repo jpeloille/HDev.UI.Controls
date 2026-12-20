@@ -1,6 +1,7 @@
 package fr.hdev.designer.embed
 
 import com.intellij.ui.JBColor
+import com.intellij.ui.components.JBTextField
 import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -40,6 +41,14 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
     var placeholder: String? = "Démarrage du designer…"
         set(value) { field = value; repaint() }
 
+    /** Double-clic sur la surface (points logiques) : saisir le texte du contrôle. */
+    var onDoubleClick: ((Int, Int) -> Unit)? = null
+
+    private var inlineEditor: JBTextField? = null
+
+    /** Vrai pendant la saisie d'un texte sur place (les raccourcis de la surface se taisent). */
+    val isEditingText: Boolean get() = inlineEditor != null
+
     /** Appelé quand la taille change (pour « resize »), et quand l'échelle de l'écran change. */
     var onResize: ((Int, Int) -> Unit)? = null
 
@@ -56,12 +65,20 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
     }
 
     init {
+        layout = null
         isFocusable = true
         isOpaque = true
         background = JBColor.PanelBackground
 
         val mouse = object : MouseAdapter() {
-            override fun mousePressed(e: MouseEvent) { requestFocusInWindow(); send("down", e) }
+            override fun mousePressed(e: MouseEvent) {
+                if (inlineEditor != null) closeInlineEditor(commit = true)
+                requestFocusInWindow()
+                send("down", e)
+            }
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount == 2 && SwingUtilities.isLeftMouseButton(e)) onDoubleClick?.invoke(e.x, e.y)
+            }
             override fun mouseReleased(e: MouseEvent) = send("up", e)
             override fun mouseMoved(e: MouseEvent) = send("move", e)
             override fun mouseDragged(e: MouseEvent) = send("move", e)
@@ -149,6 +166,49 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
         if (e.isMetaDown) m.addProperty("meta", true)
     }
 
+    private var inlineCommit: ((String) -> Unit)? = null
+
+    /**
+     * Zone de saisie posée sur le contrôle (rectangle en points logiques) : Entrée ou un clic
+     * ailleurs écrivent le texte, Échap annule.
+     */
+    fun showInlineEditor(x: Double, y: Double, w: Double, h: Double, fontSize: Double, value: String, commit: (String) -> Unit) {
+        closeInlineEditor(commit = false)
+        val field = JBTextField(value)
+        field.font = JBUI.Fonts.label().deriveFont(fontSize.toFloat().coerceIn(9f, 40f))
+        val height = maxOf(h.toInt(), field.preferredSize.height)
+        field.setBounds(x.toInt(), (y + (h - height) / 2).toInt(), maxOf(w.toInt(), JBUI.scale(80)), height)
+        field.addActionListener { closeInlineEditor(commit = true) }
+        field.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (e.keyCode == KeyEvent.VK_ESCAPE) { closeInlineEditor(commit = false); e.consume() }
+            }
+        })
+        field.addFocusListener(object : java.awt.event.FocusAdapter() {
+            override fun focusLost(e: java.awt.event.FocusEvent) {
+                if (inlineEditor === field) closeInlineEditor(commit = true)
+            }
+        })
+        inlineEditor = field
+        inlineCommit = commit
+        add(field)
+        revalidate()
+        repaint()
+        field.requestFocusInWindow()
+        field.selectAll()
+    }
+
+    fun closeInlineEditor(commit: Boolean) {
+        val field = inlineEditor ?: return
+        val onCommit = inlineCommit
+        inlineEditor = null
+        inlineCommit = null
+        remove(field)
+        repaint()
+        if (commit) onCommit?.invoke(field.text)
+        requestFocusInWindow()
+    }
+
     /** Copie une bande dans l'image (fil de lecture), puis redessine. */
     fun apply(frame: HostMessage.Frame) {
         synchronized(lock) {
@@ -212,6 +272,7 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
             KeyEvent.VK_UP -> "Up"
             KeyEvent.VK_DOWN -> "Down"
             KeyEvent.VK_D -> "D"
+            KeyEvent.VK_F2 -> "F2"
             else -> null
         }
     }

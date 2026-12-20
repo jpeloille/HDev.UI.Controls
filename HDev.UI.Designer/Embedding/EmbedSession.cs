@@ -56,6 +56,8 @@ public sealed class EmbedSession
     private readonly LayoutTransformControl _scaleHost;
     private double _pixelRatio = 1;
     private double _scale = 1;
+    private string? _viewClass;
+    private (string Collection, int Index)? _activeItem;
 
     /// <summary>Envoie une bande d'image : largeur, hauteur totale, première ligne, nombre de lignes, pixels.</summary>
     public delegate void FrameSink(int width, int height, int firstRow, int rows, ReadOnlySpan<byte> pixels);
@@ -72,8 +74,17 @@ public sealed class EmbedSession
         _scaleHost = new LayoutTransformControl { Child = Surface };
         _window.Content = _scaleHost;
 
+        // Rider gère lui-même le double-clic et affiche sa propre zone de saisie
+        Surface.DoubleClickEditsText = false;
+        Surface.InlineEditRequested += (_, e) =>
+        {
+            e.Handled = true;
+            SendInlineEdit(e);
+        };
+
         Surface.SelectionChanged += (_, _) =>
         {
+            _activeItem = null;
             // Rider place son curseur sur la balise, sauf si la sélection vient justement du curseur ou de la frappe
             if (!_selectingFromCaret && !_applyingRemoteText) _revealPending = true;
             QueueState();
@@ -134,6 +145,14 @@ public sealed class EmbedSession
             case "key": Key(message); break;
             case "text": RemoteText((string?)message["text"] ?? ""); break;
             case "select": Surface.SelectedElement = Find(message["path"]); break;
+            case "selectMany": SelectMany(message); break;
+            case "editText": EditText(message); break;
+            case "inlineText": InlineText(message); break;
+            case "collectionItem": ActivateItem((string?)message["collection"], Int(message, "index", -1)); break;
+            case "collectionAdd": CollectionAdd((string?)message["collection"], (string?)message["itemType"]); break;
+            case "collectionRemove": CollectionRemove((string?)message["collection"], Int(message, "index", -1)); break;
+            case "collectionMove": CollectionMove((string?)message["collection"], Int(message, "index", -1), Int(message, "to", -1)); break;
+            case "collectionSet": CollectionSet((string?)message["collection"], Int(message, "index", -1), (string?)message["name"], (string?)message["value"]); break;
             case "caret": SelectAtCaret(Int(message, "line", 1), Int(message, "column", 1)); break;
             case "set": SetProperty((string?)message["name"], (string?)message["value"]); break;
             case "tool": Surface.ActiveTool = Item((string?)message["item"]); break;
@@ -151,6 +170,12 @@ public sealed class EmbedSession
         var path = (string?)message["path"];
         if (path != null && FindProjectDirectory(path) is { } project)
             Resolver.AddProbeDirectory(Path.Combine(project, "bin"));
+        // Les UserControls du projet (s'il est compilé) rejoignent la boîte à outils
+        if (path != null)
+        {
+            try { ProjectControls.AddTo(_catalog, Resolver, path); }
+            catch (Exception ex) { Console.Error.WriteLine("hdev-designer : contrôles du projet : " + ex.Message); }
+        }
         if ((bool?)message["dark"] == true) HDevTheme.Variant = HDevThemeVariant.Dark;
         ReadScale(message);
         Resize(Double(message, "width", 800), Double(message, "height", 600));
@@ -166,6 +191,7 @@ public sealed class EmbedSession
             document = DesignDocument.CreateNew();
         }
         Attach(document);
+        _viewClass = ProjectControls.ClassOf(document.Root);
         SendCatalog();
         QueueState();
     }
@@ -273,9 +299,10 @@ public sealed class EmbedSession
         return r;
     }
 
+    /// <summary>Pose une propriété sur l'élément principal, et sur les autres éléments sélectionnés qui l'ont aussi.</summary>
     private void SetProperty(string? name, string? value)
     {
-        if (Document == null || Surface.SelectedElement is not { } element || string.IsNullOrEmpty(name)) return;
+        if (Document is not { } doc || Surface.SelectedElement is not { } element || string.IsNullOrEmpty(name)) return;
         if (value is { Length: 0 }) value = null;
         if (value != null && !XamlValues.IsMarkupExtension(value) && PropertyOf(element, name) is { } property
             && !XamlValues.TryParse(value, property.PropertyType, out _, out var error))
@@ -283,15 +310,150 @@ public sealed class EmbedSession
             SendPropertyError(name, error ?? "Valeur invalide");
             return;
         }
+        var targets = new List<XElement> { element };
+        if (name != "x:Name")
+            targets.AddRange(Surface.SelectedElements.Where(e => e != element && PropertyOf(e, name) is { } p
+                && (value == null || XamlValues.IsMarkupExtension(value) || XamlValues.TryParse(value, p.PropertyType, out _, out _))));
         try
         {
-            if (Document.GetAttribute(element, name) == value) return;
-            Document.SetAttribute(element, name, value);
+            var changed = targets.Where(e => doc.GetAttribute(e, name) != value).ToList();
+            if (changed.Count == 0) return;
+            doc.Edit(() =>
+            {
+                foreach (var e in changed) doc.SetAttribute(e, name, value);
+            });
         }
         catch (ArgumentException ex)
         {
             SendPropertyError(name, ex.Message);
         }
+    }
+
+    private void SelectMany(JsonObject m)
+    {
+        if (m["paths"] is not JsonArray paths) return;
+        var elements = paths.Select(Find).OfType<XElement>().ToList();
+        var primary = Find(m["primary"]) ?? elements.LastOrDefault();
+        Surface.SetSelection(elements, primary);
+    }
+
+    // ── Texte sur place ───────────────────────────────────────────
+
+    /// <summary>Double-clic ou F2 dans Rider : x et y (points) désignent le contrôle, sinon la sélection.</summary>
+    private void EditText(JsonObject m)
+    {
+        XElement? element = Surface.SelectedElement;
+        if (m["x"] != null && m["y"] != null)
+        {
+            var point = _window.TranslatePoint(ToWindow(m), Surface.Overlay) ?? default;
+            element = Surface.HitTest(point);
+        }
+        if (element == null || element == Document?.Root && Surface.TextOf(element) == null) return;
+        Surface.BeginInlineEdit(element);
+    }
+
+    private void SendInlineEdit(InlineEditEventArgs e)
+    {
+        var topLeft = Surface.Overlay.TranslatePoint(e.Bounds.TopLeft, _window) ?? default;
+        var bottomRight = Surface.Overlay.TranslatePoint(e.Bounds.BottomRight, _window) ?? default;
+        _sendJson(new JsonObject
+        {
+            ["type"] = "inlineEdit",
+            ["path"] = PathJson(e.Element),
+            ["property"] = e.Property,
+            ["value"] = e.Value,
+            ["x"] = topLeft.X / _pixelRatio,
+            ["y"] = topLeft.Y / _pixelRatio,
+            ["width"] = (bottomRight.X - topLeft.X) / _pixelRatio,
+            ["height"] = (bottomRight.Y - topLeft.Y) / _pixelRatio,
+            ["fontSize"] = HDevTheme.Typography.FontSizeBody * Surface.Zoom * _scale / _pixelRatio,
+        });
+    }
+
+    private void InlineText(JsonObject m)
+    {
+        if (Find(m["path"]) is not { } element || (string?)m["property"] is not { } property) return;
+        Surface.SetInlineText(element, property, (string?)m["value"] ?? "");
+    }
+
+    // ── Collections (onglets, items, colonnes) ────────────────────
+
+    private (DesignCollection Collection, XElement Owner)? CollectionOf(string? name)
+    {
+        if (name == null || Surface.SelectedElement is not { } owner) return null;
+        return CollectionCatalog.Find(Surface.View?.TypeOf(owner), name) is { } c ? (c, owner) : null;
+    }
+
+    private XElement? ItemAt(string? collection, int index)
+    {
+        if (CollectionOf(collection) is not { } c) return null;
+        var items = DesignDocument.CollectionItems(c.Owner, c.Collection.Name);
+        return index >= 0 && index < items.Count ? items[index] : null;
+    }
+
+    private void ActivateItem(string? collection, int index)
+    {
+        _activeItem = collection != null && index >= 0 ? (collection, index) : null;
+        QueueState();
+    }
+
+    private void CollectionAdd(string? name, string? itemTypeId)
+    {
+        if (Document is not { } doc || CollectionOf(name) is not { } c) return;
+        var count = DesignDocument.CollectionItems(c.Owner, c.Collection.Name).Count;
+        var label = (c.Collection.Name == "Columns" ? "Colonne " : "Élément ") + (count + 1).ToString(CultureInfo.InvariantCulture);
+        if (c.Collection.TextItems)
+        {
+            doc.InsertItem(c.Owner, c.Collection.Name, CollectionCatalog.StringElement, count, text: label);
+        }
+        else
+        {
+            var type = c.Collection.ItemTypes.FirstOrDefault(t => t.FullName == itemTypeId) ?? c.Collection.ItemTypes.FirstOrDefault();
+            if (type == null) return;
+            var attributes = new List<KeyValuePair<string, string?>>();
+            var labelProperty = new[] { "Header", "Text", "Title", "DisplayText" }
+                .FirstOrDefault(n => PropertyCatalog.Find(type, n) is { } p && p.PropertyType == typeof(string));
+            if (labelProperty != null) attributes.Add(new(labelProperty, label));
+            if (PropertyCatalog.Find(type, "FieldName") != null)
+                attributes.Add(new("FieldName", "Champ" + (count + 1).ToString(CultureInfo.InvariantCulture)));
+            doc.InsertItem(c.Owner, c.Collection.Name, Resolver.XamlNameFor(type), count, attributes);
+        }
+        _activeItem = (c.Collection.Name, count);
+    }
+
+    private void CollectionRemove(string? name, int index)
+    {
+        if (Document is not { } doc || ItemAt(name, index) is not { } item) return;
+        doc.RemoveItem(item);
+        var left = CollectionOf(name) is { } c ? DesignDocument.CollectionItems(c.Owner, c.Collection.Name).Count : 0;
+        _activeItem = left == 0 ? null : (name!, Math.Min(index, left - 1));
+        QueueState();
+    }
+
+    private void CollectionMove(string? name, int index, int to)
+    {
+        if (Document is not { } doc || ItemAt(name, index) is not { } item || to < 0 || to == index) return;
+        doc.MoveItem(item, to);
+        _activeItem = (name!, to);
+    }
+
+    private void CollectionSet(string? name, int index, string? property, string? value)
+    {
+        if (Document is not { } doc || ItemAt(name, index) is not { } item || string.IsNullOrEmpty(property)) return;
+        if (property == "#text")
+        {
+            doc.SetText(item, value ?? "");
+            return;
+        }
+        if (value is { Length: 0 }) value = null;
+        var type = Resolver.Resolve(item.Name);
+        if (value != null && !XamlValues.IsMarkupExtension(value) && type != null && PropertyCatalog.Find(type, property) is { } p
+            && !XamlValues.TryParse(value, p.PropertyType, out _, out var error))
+        {
+            SendPropertyError(property, error ?? "Valeur invalide");
+            return;
+        }
+        if (doc.GetAttribute(item, property) != value) doc.SetAttribute(item, property, value);
     }
 
     private void SendPropertyError(string name, string message)
@@ -355,6 +517,20 @@ public sealed class EmbedSession
             case "zoomIn": Surface.ZoomIn(); break;
             case "zoomOut": Surface.ZoomOut(); break;
             case "zoomReset": Surface.Zoom = 1; break;
+            case "align" when Enum.TryParse<AlignMode>((string?)value, out var mode): Surface.Align(mode); break;
+            case "sameSize":
+                var which = (string?)value ?? "both";
+                Surface.MakeSameSize(which != "height", which != "width");
+                break;
+            case "selectAll":
+                // Les enfants du conteneur de l'élément principal
+                if (Surface.SelectedElement is { } current && Document is { } d)
+                {
+                    var container = current == d.Root ? current : current.Parent!;
+                    var siblings = DesignDocument.ContentChildren(container).ToList();
+                    if (siblings.Count > 0) Surface.SetSelection(siblings, siblings.Contains(current) ? current : siblings[^1]);
+                }
+                break;
             case "snap": Surface.SnapSize = (bool?)value == false ? 0 : 4; QueueState(); break;
             case "escape":
                 if (Surface.ActiveTool != null) Surface.ActiveTool = null;
@@ -371,6 +547,9 @@ public sealed class EmbedSession
     {
         var items = new JsonArray();
         foreach (var item in _catalog.Items)
+        {
+            // Une vue ne se pose pas dans elle-même
+            if (_viewClass != null && item.Type.FullName == _viewClass) continue;
             items.Add(new JsonObject
             {
                 ["id"] = ItemId(item),
@@ -379,6 +558,7 @@ public sealed class EmbedSession
                 ["typeName"] = item.Type.Name,
                 ["glyph"] = Toolbox.ToolboxGlyphs.PathFor(item),
             });
+        }
         _sendJson(new JsonObject { ["type"] = "catalog", ["items"] = items });
     }
 
@@ -424,6 +604,11 @@ public sealed class EmbedSession
         var selected = Surface.SelectedElement;
         if (selected == null) return state;
         state["selection"] = PathJson(selected);
+        var all = new JsonArray();
+        foreach (var e in Surface.SelectedElements) all.Add(PathJson(e));
+        state["selections"] = all;
+        state["selectionCount"] = Surface.SelectedElements.Count;
+        state["canEditText"] = Surface.TextOf(selected) != null;
         var chain = new JsonArray();
         for (var e = selected; e != null; e = e.Parent)
             chain.Insert(0, new JsonObject { ["name"] = e.Name.LocalName, ["path"] = PathJson(e) });
@@ -437,6 +622,7 @@ public sealed class EmbedSession
             state["geometry"] = $"X {Math.Round(r.X - origin.X)} · Y {Math.Round(r.Y - origin.Y)} · {Math.Round(r.Width)} × {Math.Round(r.Height)}";
         }
         state["properties"] = Properties(doc, selected);
+        AddCollections(state, doc, selected);
         if (_revealPending)
         {
             _revealPending = false;
@@ -455,12 +641,56 @@ public sealed class EmbedSession
         finally { _selectingFromCaret = false; }
     }
 
+    private void AddCollections(JsonObject state, DesignDocument doc, XElement owner)
+    {
+        var collections = CollectionCatalog.For(Surface.View?.TypeOf(owner));
+        if (collections.Count == 0) return;
+        var array = new JsonArray();
+        foreach (var c in collections)
+        {
+            var types = new JsonArray();
+            foreach (var t in c.ItemTypes) types.Add(new JsonObject { ["id"] = t.FullName, ["name"] = t.Name });
+            var items = new JsonArray();
+            foreach (var item in DesignDocument.CollectionItems(owner, c.Name))
+                items.Add(new JsonObject { ["label"] = CollectionCatalog.Label(item), ["type"] = item.Name.LocalName });
+            array.Add(new JsonObject { ["name"] = c.Name, ["text"] = c.TextItems, ["itemTypes"] = types, ["items"] = items });
+        }
+        state["collections"] = array;
+
+        if (_activeItem is not { } active || ItemAt(active.Collection, active.Index) is not { } itemElement) return;
+        JsonArray rows;
+        if (itemElement.Name == CollectionCatalog.StringElement)
+        {
+            rows = new JsonArray
+            {
+                new JsonObject { ["name"] = "#text", ["category"] = "", ["kind"] = "text", ["value"] = itemElement.Value, ["typeName"] = "String" },
+            };
+        }
+        else
+        {
+            var itemType = Resolver.Resolve(itemElement.Name);
+            object? live = Surface.View?.Items.GetValueOrDefault(itemElement);
+            rows = Properties(doc, itemElement, itemType, null, live, includeName: false);
+        }
+        state["collectionItem"] = new JsonObject
+        {
+            ["collection"] = active.Collection,
+            ["index"] = active.Index,
+            ["type"] = itemElement.Name.LocalName,
+            ["properties"] = rows,
+        };
+    }
+
     private JsonArray Properties(DesignDocument doc, XElement element)
     {
-        var rows = new JsonArray();
         var type = Surface.View?.TypeOf(element);
         var parentType = element.Parent != null ? Surface.View?.TypeOf(element.Parent) : null;
-        var live = Surface.View?.ControlOf(element);
+        return Properties(doc, element, type, parentType, Surface.View?.ControlOf(element), includeName: true);
+    }
+
+    private static JsonArray Properties(DesignDocument doc, XElement element, Type? type, Type? parentType, object? live, bool includeName)
+    {
+        var rows = new JsonArray();
         var listed = new HashSet<string>();
 
         void Add(string name, string category, Type valueType, DesignProperty? property)
@@ -492,7 +722,7 @@ public sealed class EmbedSession
             rows.Add(row);
         }
 
-        Add("x:Name", "", typeof(string), null);
+        if (includeName) Add("x:Name", "", typeof(string), null);
         if (type != null)
             foreach (var p in PropertyCatalog.For(type, parentType))
                 Add(p.XamlName, p.Category, p.PropertyType, p);

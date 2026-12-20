@@ -89,4 +89,13 @@ class EmbedPureTest {
         assertEquals(0x80, PropertiesPanel.parseColor("#80FFFFFF")!!.alpha)
         assertNull(PropertiesPanel.parseColor("{StaticResource Fond}"))
     }
+
+    @Test
+    fun `alignment glyphs parse inside the 16 px grid`() {
+        for (path in listOf(GlyphIcon.ALIGN_LEFT, GlyphIcon.ALIGN_CENTER_X, GlyphIcon.ALIGN_RIGHT, GlyphIcon.ALIGN_TOP,
+            GlyphIcon.ALIGN_CENTER_Y, GlyphIcon.ALIGN_BOTTOM, GlyphIcon.SAME_WIDTH, GlyphIcon.SAME_HEIGHT, GlyphIcon.SAME_SIZE)) {
+            val b = SvgPath.parse(path).bounds2D
+            assertTrue(path, b.width > 4 && b.height > 4 && b.minX >= 0 && b.maxX <= 16 && b.minY >= 0 && b.maxY <= 16)
+        }
+    }
 }

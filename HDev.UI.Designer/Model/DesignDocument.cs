@@ -279,6 +279,7 @@ public sealed class DesignDocument
 
     private static string SuggestPrefix(string uri)
     {
+        if (uri == XamlTypeResolver.XamlNs) return "x";
         if (!XamlTypeResolver.TryParseClrNamespace(uri, out var clrNs, out _)) return "ns";
         if (clrNs == "HDev.UI.Controls") return "hdev";
         var last = clrNs.Split('.').Last();
@@ -349,6 +350,101 @@ public sealed class DesignDocument
             InsertNode(parent, copy, ContentChildren(parent).ToList().IndexOf(element) + 1);
         });
         return copy;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // COLLECTIONS : éléments de <Contrôle.Propriété>
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>L'élément de propriété <c>&lt;Owner.Name&gt;</c> d'une collection, s'il existe.</summary>
+    public static XElement? CollectionElement(XElement owner, string collection)
+        => owner.Elements().FirstOrDefault(e => e.Name.Namespace == owner.Name.Namespace
+                                                && e.Name.LocalName == owner.Name.LocalName + "." + collection);
+
+    /// <summary>Les éléments d'une collection, dans l'ordre du fichier.</summary>
+    public static IReadOnlyList<XElement> CollectionItems(XElement owner, string collection)
+        => CollectionElement(owner, collection)?.Elements().ToList() ?? new List<XElement>();
+
+    /// <summary>
+    /// Ajoute un élément <paramref name="name"/> à la collection (l'élément de propriété est créé
+    /// au besoin, en tête des enfants). <paramref name="text"/> : contenu d'un <c>&lt;x:String&gt;</c>.
+    /// </summary>
+    public XElement InsertItem(XElement owner, string collection, XName name, int index,
+        IEnumerable<KeyValuePair<string, string?>>? attributes = null, string? text = null)
+    {
+        XElement item = null!;
+        Edit(() =>
+        {
+            var holder = CollectionElement(owner, collection);
+            if (holder == null)
+            {
+                holder = new XElement(owner.Name.Namespace + (owner.Name.LocalName + "." + collection));
+                InsertAmong(owner, holder, owner.Elements().ToList(), 0);
+            }
+            item = new XElement(EnsureNamespace(name));
+            if (text != null) item.Value = text;
+            InsertAmong(holder, item, holder.Elements().ToList(), index);
+            if (attributes != null)
+                foreach (var (attr, value) in attributes)
+                    item.SetAttributeValue(AttributeName(item, attr), value);
+        });
+        return item;
+    }
+
+    /// <summary>Retire un élément de collection ; l'élément de propriété vidé disparaît aussi.</summary>
+    public void RemoveItem(XElement item)
+    {
+        Edit(() =>
+        {
+            var holder = item.Parent;
+            Detach(item);
+            if (holder != null && holder != Root && IsPropertyElement(holder) && !holder.Elements().Any())
+                Detach(holder);
+        });
+    }
+
+    /// <summary>Change la place d'un élément de collection (index après déplacement).</summary>
+    public void MoveItem(XElement item, int index)
+    {
+        var holder = item.Parent ?? throw new InvalidOperationException("Élément sans parent.");
+        Edit(() =>
+        {
+            Detach(item);
+            InsertAmong(holder, item, holder.Elements().ToList(), index);
+        });
+    }
+
+    /// <summary>Remplace le texte d'un élément (<c>&lt;x:String&gt;</c>, ou texte d'un contrôle).</summary>
+    public void SetText(XElement element, string text)
+        => Edit(() =>
+        {
+            foreach (var t in element.Nodes().OfType<XText>().ToList()) t.Remove();
+            if (element.Elements().Any()) element.AddFirst(new XText(text));
+            else element.Value = text;
+        });
+
+    /// <summary>Insère <paramref name="element"/> avant le <paramref name="index"/>-ième de <paramref name="siblings"/>, indenté.</summary>
+    private static void InsertAmong(XElement parent, XElement element, IReadOnlyList<XElement> siblings, int index)
+    {
+        var parentIndent = IndentOf(parent);
+        var childIndent = parentIndent + Indent;
+        index = Math.Clamp(index, 0, siblings.Count);
+        if (index < siblings.Count)
+        {
+            siblings[index].AddBeforeSelf(element);
+            siblings[index].AddBeforeSelf(new XText("\n" + childIndent));
+            return;
+        }
+        var last = parent.Elements().LastOrDefault();
+        if (last == null)
+        {
+            var text = parent.Nodes().OfType<XText>().Where(t => !string.IsNullOrWhiteSpace(t.Value)).ToList();
+            if (text.Count > 0) { parent.Add(element); return; }
+            parent.RemoveNodes();
+            parent.Add(new XText("\n" + childIndent), element, new XText("\n" + parentIndent));
+            return;
+        }
+        last.AddAfterSelf(new XText("\n" + childIndent), element);
     }
 
     private static void Detach(XElement element)

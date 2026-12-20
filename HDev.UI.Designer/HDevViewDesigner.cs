@@ -197,6 +197,8 @@ public sealed class HDevViewDesigner : UserControl
         // Les contrôles de l'application (clr-namespace:…;assembly=MonApp) sont cherchés dans son bin/
         var project = FindProjectDirectory(FilePath);
         if (project != null) _resolver.AddProbeDirectory(Path.Combine(project, "bin"));
+        // Ses UserControls dans la boîte à outils (projet compilé)
+        if (ProjectControls.AddTo(_catalog, _resolver, FilePath) != null) _toolbox.Tiles.Refresh();
         Document = doc;
         Document.MarkSaved();
         if (_appliedMode != DesignerViewMode.Design) SetEditorText(Document.Serialize());

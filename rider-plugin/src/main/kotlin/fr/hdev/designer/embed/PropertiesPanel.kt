@@ -43,6 +43,11 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
         font = JBUI.Fonts.smallFont()
     }
     private val filter = SearchTextField(false)
+    private val collectionsBar = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 0, JBUI.scale(2))).apply { isOpaque = false }
+    private var collectionsKey: String? = null
+
+    /** « Modifier… » d'une collection (onglets, items, colonnes) : ouvre son éditeur. */
+    var onEditCollection: ((String) -> Unit)? = null
     private val onlySet = JBCheckBox("Définies").apply { toolTipText = "N'afficher que les propriétés écrites dans le fichier" }
     private val rowsPanel = RowsPanel()
     private val rows = mutableListOf<Row>()
@@ -69,6 +74,7 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
             add(titles, BorderLayout.NORTH)
             add(filter, BorderLayout.CENTER)
             add(onlySet, BorderLayout.EAST)
+            add(collectionsBar, BorderLayout.SOUTH)
         }
         rowsPanel.layout = GridBagLayout()
         rowsPanel.border = JBUI.Borders.empty(0, 10, 12, 6)
@@ -84,6 +90,7 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
         val props = state.getAsJsonArray("properties")
         val type = state.str("selectionType")
         if (props == null || type == null) {
+            updateCollections(JsonObject())
             header.text = "Aucune sélection"
             subHeader.text = "Cliquez un contrôle sur la surface"
             shapeKey = null
@@ -94,8 +101,11 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
             rowsPanel.repaint()
             return
         }
-        header.text = type
-        subHeader.text = state.str("selectionFullType") ?: "Type inconnu du designer : valeurs en texte"
+        val count = state.get("selectionCount")?.asInt ?: 1
+        header.text = if (count > 1) "$type  + ${count - 1}" else type
+        subHeader.text = if (count > 1) "$count éléments : une valeur saisie s'applique à tous ceux qui ont la propriété"
+        else state.str("selectionFullType") ?: "Type inconnu du designer : valeurs en texte"
+        updateCollections(state)
         val list = props.map { it.asJsonObject }
         val key = state.get("selection").toString() + "|" + list.joinToString(",") { it.str("name") + ":" + it.str("kind") }
         if (key != shapeKey) {
@@ -105,6 +115,25 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
             list.forEachIndexed { i, o -> rows.getOrNull(i)?.refresh(o) }
         }
         applyFilter()
+    }
+
+    private fun updateCollections(state: JsonObject) {
+        val collections = state.getAsJsonArray("collections")?.map { it.asJsonObject } ?: emptyList()
+        val key = collections.joinToString("|") { it.str("name") + ":" + (it.getAsJsonArray("items")?.size() ?: 0) }
+        if (key == collectionsKey) return
+        collectionsKey = key
+        collectionsBar.removeAll()
+        for (c in collections) {
+            val name = c.str("name") ?: continue
+            val n = c.getAsJsonArray("items")?.size() ?: 0
+            collectionsBar.add(com.intellij.ui.components.ActionLink("$name ($n)…") { onEditCollection?.invoke(name) }.apply {
+                toolTipText = "Modifier la collection $name"
+                border = JBUI.Borders.emptyRight(12)
+            })
+        }
+        collectionsBar.isVisible = collections.isNotEmpty()
+        collectionsBar.revalidate()
+        collectionsBar.repaint()
     }
 
     /** Message « propertyError » : la ligne passe en erreur. */
@@ -158,7 +187,7 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
         var shown = true
         private var value: String? = null
         private var updating = false
-        private val label = JBLabel(name).apply { toolTipText = "$name : ${o.str("typeName")}" }
+        private val label = JBLabel(if (name == "#text") "Texte" else name).apply { toolTipText = "$name : ${o.str("typeName")}" }
         private val reset = JButton(AllIcons.Actions.Close).apply {
             toolTipText = "Retirer l'attribut (revenir à la valeur par défaut)"
             isBorderPainted = false

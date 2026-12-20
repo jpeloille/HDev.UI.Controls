@@ -16,6 +16,26 @@ la fermeture du dernier), l'image est rendue en pixels de l'écran (nette en HiD
 surface est reliée au texte : sélectionner un contrôle place le curseur sur sa balise,
 déplacer le curseur dans le texte (vue *Partagé* de Rider) sélectionne le contrôle.
 
+Depuis la v0.5 :
+
+- **Texte sur place** : double-clic (ou F2) sur un bouton, un libellé, un texte… une zone de
+  saisie s'ouvre dessus ; Entrée écrit `Text`, `Content`, `Label`, `Header`, `Title` ou le texte
+  entre les balises, Échap annule.
+- **Sélection multiple** : Ctrl+clic, cadre tracé sur le fond (ou avec Maj), Ctrl+A pour les
+  voisins, ou Ctrl+clic dans la structure. Supprimer, dupliquer, décaler et glisser (dans un
+  Canvas) agissent sur tous ; une propriété saisie s'applique à tous ceux qui l'ont ; menu
+  *Aligner* (gauche, centre, droite, haut, milieu, bas, même largeur, hauteur ou taille) sur
+  l'élément principal, le dernier cliqué.
+- **Éditeurs de collections** : sous l'en-tête des propriétés, « Items (3)… » ou
+  « Columns (5)… » ouvre la liste des onglets d'un `HDevTabControl`, des items d'un
+  `HDevComboBox` (`<x:String>`), des colonnes d'une `HDevDataGrid`… : ajouter (avec choix du
+  type), retirer, monter, descendre, et propriétés de chaque élément. Les collections sont
+  trouvées par réflexion (`Model/CollectionCatalog.cs`), écrites en élément de propriété
+  (`<hdev:HDevTabControl.Items>`) et dessinées sur la surface.
+- **Contrôles du projet** : les UserControls et contrôles publics de l'application rejoignent
+  la boîte à outils (rubrique « Projet · Nom »), lus dans la dernière compilation (`bin/`) ; il
+  faut donc avoir compilé au moins une fois. La vue ouverte ne se propose pas à elle-même.
+
 ![Designer](../docs/designer/designer-clair.png)
 
 | Thème sombre | Mode *Partagé* (surface et XAML synchronisés) |
@@ -38,7 +58,7 @@ déplacer le curseur dans le texte (vue *Partagé* de Rider) sélectionne le con
    ```
 
    puis *Settings › Plugins › ⚙ › Install Plugin from Disk…* →
-   `rider-plugin/build/distributions/hdev-designer-rider-0.4.0.zip`.
+   `rider-plugin/build/distributions/hdev-designer-rider-0.5.0.zip`.
 
    Si `hdev-designer` n'est pas dans le PATH (ni dans `~/.dotnet/tools`), indiquer la commande
    dans *Settings › Tools › HDev Designer* : un exécutable, ou le chemin de `hdev-designer.dll`
@@ -101,6 +121,8 @@ automatiquement (si le designer n'a rien de non enregistré).
 | `Model/XamlTypeResolver.cs` | Nom XAML ⇄ type CLR (`https://github.com/avaloniaui`, `clr-namespace:`, `using:`) ; assemblages de l'app cherchés dans son `bin/` |
 | `Model/XamlValues.cs` | Texte XAML ⇄ valeur typée, en culture invariante |
 | `Model/ControlCatalog.cs` | Boîte à outils (familles, valeurs posées par défaut), nature des conteneurs |
+| `Model/CollectionCatalog.cs` | Collections modifiables d'un contrôle (onglets, items, colonnes) |
+| `Model/ProjectControls.cs` | Contrôles de l'application (son assemblage compilé) dans la boîte à outils |
 | `Model/PropertyCatalog.cs` | Propriétés éditables d'un type (Avalonia + CLR), rubriques, propriétés attachées |
 | `Surface/DesignMaterializer.cs` | XML → contrôles vivants ; fenêtre simulée ; éléments inconnus |
 | `Surface/HDevDesignSurface.cs` | Géométrie, cibles de dépôt, commandes (poser, déplacer, supprimer, dupliquer, décaler) |
@@ -119,8 +141,11 @@ automatiquement (si le designer n'a rien de non enregistré).
 longueur sur 4 octets gros-boutiste, corps. Chaque message porte le numéro de `session` de son
 onglet (une bande d'image aussi, en tête). Rider → hôte : `open` et `resize` (taille en points,
 `pixelRatio`, `scale`), `close`, `mouse`, `key`, `text`, `select`, `caret`, `set`, `tool`,
-`insert`, `drop`, `command`, `theme`. Hôte → Rider : `catalog`, `state` (structure, sélection,
-propriétés, et `reveal` : ligne et colonne de la balise sélectionnée), `text`, `propertyError`,
+`insert`, `drop`, `command` (dont `align`, `sameSize`, `selectAll`), `theme`, `selectMany`,
+`editText`, `inlineText`, `collectionItem`, `collectionAdd`, `collectionRemove`, `collectionMove`,
+`collectionSet`. Hôte → Rider : `catalog`, `state` (structure, sélection,
+propriétés, `selections`, `collections`, `collectionItem`, et `reveal` : ligne et colonne de la
+balise sélectionnée), `inlineEdit` (où poser la zone de saisie), `text`, `propertyError`,
 `parseError`, et les images BGRA de la surface. Le document Rider est la référence : l'hôte renvoie le texte complet après
 chaque modification, le plugin l'applique par un remplacement minimal.
 
@@ -136,7 +161,7 @@ hdev-designer Vue.axaml --screenshot apercu.png [--select 0/1] [--dark] [--width
 
 ## Tests
 
-`dotnet test HDev.UI.Designer.Tests` (86 tests : préservation du fichier, structure,
+`dotnet test HDev.UI.Designer.Tests` (94 tests : préservation du fichier, structure,
 annulation, catalogues, valeurs, et interactions réelles à la souris et au clavier sur
 Avalonia.Headless, et session intégrée) ; `cd rider-plugin && ./gradlew test` (17 tests :
 commande, protocole, tracés SVG, et un essai de bout en bout avec le vrai `hdev-designer.dll`
@@ -145,11 +170,10 @@ s'il est compilé en Debug).
 Captures de cette page : `hdev-designer vue.axaml --screenshot x.png --select 0/1/0/0
 [--dark] [--view design|partage|xaml] --width 1440 --height 900`.
 
-## Limites connues (v0.4)
+## Limites connues (v0.5)
 
-- Pas de multi-sélection ni de copier/coller entre vues.
-- L'édition des collections internes (onglets d'un `HDevTabControl`, items d'un
-  `HDevComboBox`, colonnes) passe encore par le XAML.
+- Pas de copier/coller entre vues. Aligner ne déplace que les contrôles posés dans un Canvas.
+- Le contenu d'un onglet est dessiné mais ne se conçoit pas encore à la souris (XAML).
 - Les liaisons ne sont pas évaluées (pas de données de conception `d:DataContext`).
 - Onglet Rider : pas encore essayé dans un vrai Rider (testé de bout en bout par socket
   seulement). La surface est une image : pas d'infobulles Avalonia, et la saisie au clavier

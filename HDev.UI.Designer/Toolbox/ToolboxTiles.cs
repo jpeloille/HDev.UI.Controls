@@ -81,6 +81,13 @@ public sealed class ToolboxTiles : Control
         }
     }
 
+    /// <summary>Le catalogue a changé (contrôles du projet ajoutés) : on redessine.</summary>
+    public void Refresh()
+    {
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
     public bool IsCollapsed(string category) => _collapsed.Contains(category);
 
     public void SetCollapsed(string category, bool collapsed)

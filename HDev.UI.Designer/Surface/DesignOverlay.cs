@@ -30,7 +30,7 @@ internal sealed class DesignOverlay : Control
     private const double HandleSize = 7;
     private const double DragThreshold = 4;
 
-    private enum Gesture { None, PendingMove, Moving, Resizing, Placing }
+    private enum Gesture { None, PendingMove, Moving, Resizing, Placing, Selecting }
 
     private readonly HDevDesignSurface _surface;
     private Gesture _gesture;
@@ -46,6 +46,8 @@ internal sealed class DesignOverlay : Control
     private DropTarget? _armedDrop;
     private ToolboxItem? _externalItem;
     private DropTarget? _externalDrop;
+    private bool _collapseOnRelease;
+    private List<(XElement Element, Control Control, double Left, double Top)>? _group;
 
     public DesignOverlay(HDevDesignSurface surface)
     {
@@ -97,8 +99,41 @@ internal sealed class DesignOverlay : Control
         }
 
         var hit = _surface.HitTest(point);
-        _surface.SelectedElement = hit;
-        if (hit != null && !IsRoot(hit) && _surface.RectOf(hit) is { } hitRect)
+
+        // Double-clic : le texte du contrôle se saisit sur place
+        if (e.ClickCount == 2 && _surface.DoubleClickEditsText && hit != null && !IsRoot(hit) && _surface.TextOf(hit) != null)
+        {
+            e.Pointer.Capture(null);
+            _surface.BeginInlineEdit(hit);
+            return;
+        }
+
+        // Ctrl+clic : ajoute à la sélection ou en retire
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && hit != null)
+        {
+            _surface.ToggleSelection(hit);
+            return;
+        }
+
+        // Maj, ou clic hors de tout contrôle : cadre de sélection
+        if (hit == null || IsRoot(hit) || e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+        {
+            if (hit != null && !e.KeyModifiers.HasFlag(KeyModifiers.Shift)) _surface.SelectedElement = hit;
+            _gesture = Gesture.Selecting;
+            return;
+        }
+
+        // Clic sur un élément d'une sélection multiple : on la garde (pour la déplacer d'un bloc)
+        if (_surface.SelectedElements.Count > 1 && _surface.SelectedElements.Contains(hit))
+        {
+            _surface.SetSelection(_surface.SelectedElements, hit);
+            _collapseOnRelease = true;
+        }
+        else
+        {
+            _surface.SelectedElement = hit;
+        }
+        if (!IsRoot(hit) && _surface.RectOf(hit) is { } hitRect)
         {
             _gesture = Gesture.PendingMove;
             _subject = hit;
@@ -130,8 +165,20 @@ internal sealed class DesignOverlay : Control
             case Gesture.Placing:
                 _drop = _surface.ComputeDrop(_start, null);
                 break;
+            case Gesture.Selecting:
+                break;
         }
         InvalidateVisual();
+    }
+
+    /// <summary>Éléments entièrement dans le cadre de sélection (les plus hauts seulement).</summary>
+    private List<XElement> ElementsInBand(Rect band)
+    {
+        var doc = _surface.Document!;
+        var inside = doc.AllElements()
+            .Where(el => el != doc.Root && _surface.RectOf(el) is { } r && band.Contains(r))
+            .ToList();
+        return inside.Where(el => !inside.Any(o => o != el && DesignDocument.IsAncestorOf(o, el))).ToList();
     }
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
@@ -142,10 +189,47 @@ internal sealed class DesignOverlay : Control
         var subject = _subject;
         var drop = _drop;
         if (gesture == Gesture.Resizing && subject != null) CommitResize(subject);
+        var group = _group;
+        var collapse = _collapseOnRelease;
+        // Décalage du bloc lu sur l'aperçu vivant, avant que ResetGesture ne le remette en place
+        Vector? groupDelta = null;
+        if (gesture == Gesture.Moving && subject != null && group != null
+            && _surface.View?.ControlOf(subject) is { } moved && group.FirstOrDefault(g => g.Element == subject) is { Control: not null } anchor)
+            groupDelta = new Vector(Canvas.GetLeft(moved) - anchor.Left, Canvas.GetTop(moved) - anchor.Top);
         ResetGesture();
 
         switch (gesture)
         {
+            case Gesture.Selecting:
+                var frame = new Rect(_start, _current).Normalize();
+                if (frame.Width > DragThreshold || frame.Height > DragThreshold)
+                {
+                    var found = ElementsInBand(frame);
+                    if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+                        found = _surface.SelectedElements.Where(x => x != _surface.Document?.Root).Concat(found).ToList();
+                    if (found.Count > 0) _surface.SetSelection(found, found[^1]);
+                }
+                else if (_surface.HitTest(_start) is null)
+                {
+                    _surface.SelectedElement = null;
+                }
+                break;
+            case Gesture.Moving when subject != null && group != null:
+                // Déplacement d'un bloc dans un Canvas : même décalage pour tous
+                if (groupDelta is { } delta)
+                {
+                    var selection = _surface.SelectedElements.ToList();
+                    _surface.MoveInCanvas(group.Select(g => g.Element).ToList(), delta);
+                    _surface.SetSelection(selection.Where(x => x.Document != null), subject);
+                }
+                else
+                {
+                    _surface.Rebuild();
+                }
+                break;
+            case Gesture.PendingMove when collapse && subject != null:
+                _surface.SelectedElement = subject;
+                break;
             case Gesture.Moving when subject != null && drop != null:
                 _surface.MoveTo(subject, drop);
                 break;
@@ -218,6 +302,17 @@ internal sealed class DesignOverlay : Control
         _drop = null;
         _edge = ResizeEdge.None;
         _livePreview = false;
+        _collapseOnRelease = false;
+        if (_group != null)
+        {
+            // Aperçu vivant d'un bloc abandonné : chacun reprend sa place
+            foreach (var g in _group)
+            {
+                Canvas.SetLeft(g.Control, g.Left);
+                Canvas.SetTop(g.Control, g.Top);
+            }
+            _group = null;
+        }
     }
 
     private void UpdateHover()
@@ -242,10 +337,42 @@ internal sealed class DesignOverlay : Control
         // Même Canvas : le contrôle suit la souris (aperçu vivant)
         if (control != null && control.Parent is Canvas && _drop?.Container == subject.Parent && _drop?.CanvasPosition is { } pos)
         {
+            // Sélection multiple posée dans des Canvas : le bloc entier suit
+            if (_group == null && _surface.SelectedElements.Count > 1)
+            {
+                var members = _surface.TopLevelSelection()
+                    .Select(el => (Element: el, Control: _surface.View?.ControlOf(el)))
+                    .Where(x => x.Control?.Parent is Canvas)
+                    .Select(x => (x.Element, x.Control!, Left(x.Control!), Top(x.Control!)))
+                    .ToList();
+                if (members.Count > 1 && members.Any(m => m.Element == subject)) _group = members;
+            }
             Canvas.SetLeft(control, pos.X);
             Canvas.SetTop(control, pos.Y);
+            if (_group != null)
+            {
+                var anchor = _group.First(g => g.Element == subject);
+                var delta = new Vector(pos.X - anchor.Left, pos.Y - anchor.Top);
+                foreach (var g in _group.Where(g => g.Element != subject))
+                {
+                    Canvas.SetLeft(g.Control, Math.Max(0, g.Left + delta.X));
+                    Canvas.SetTop(g.Control, Math.Max(0, g.Top + delta.Y));
+                }
+            }
             _livePreview = true;
         }
+        else if (_group != null)
+        {
+            foreach (var g in _group)
+            {
+                Canvas.SetLeft(g.Control, g.Left);
+                Canvas.SetTop(g.Control, g.Top);
+            }
+            _group = null;
+        }
+
+        static double Left(Control c) => double.IsNaN(Canvas.GetLeft(c)) ? 0 : Canvas.GetLeft(c);
+        static double Top(Control c) => double.IsNaN(Canvas.GetTop(c)) ? 0 : Canvas.GetTop(c);
     }
 
     // ── Redimensionnement ─────────────────────────────────────────
@@ -353,6 +480,22 @@ internal sealed class DesignOverlay : Control
                     new Pen(new SolidColorBrush(accent), 1) { DashStyle = new DashStyle(new double[] { 4, 2 }, 0) }, band);
         }
 
+        // Sélection multiple : les autres éléments, encadrés sans poignées
+        if (_gesture != Gesture.Moving)
+            foreach (var other in _surface.SelectedElements)
+                if (other != _surface.SelectedElement && _surface.RectOf(other) is { } or)
+                {
+                    context.DrawRectangle(new SolidColorBrush(HDevTheme.WithOpacity(accent, 18)), new Pen(new SolidColorBrush(accent), 1), or.Deflate(0.5));
+                }
+
+        if (_gesture == Gesture.Selecting)
+        {
+            var band = new Rect(_start, _current).Normalize();
+            if (band.Width > 1 || band.Height > 1)
+                context.DrawRectangle(new SolidColorBrush(HDevTheme.WithOpacity(accent, 20)),
+                    new Pen(new SolidColorBrush(accent), 1) { DashStyle = new DashStyle(new double[] { 4, 2 }, 0) }, band);
+        }
+
         var selected = _surface.SelectedElement;
         if (selected != null && _surface.RectOf(selected) is { } sr && _gesture != Gesture.Moving)
         {
@@ -426,7 +569,9 @@ internal sealed class DesignOverlay : Control
     {
         var name = element.Attribute(XName.Get("Name", XamlTypeResolver.XamlNs))?.Value;
         var label = name != null ? $"{element.Name.LocalName} · {name}" : element.Name.LocalName;
-        return $"{label}  {Math.Round(rect.Width)} × {Math.Round(rect.Height)}";
+        var others = _surface.SelectedElements.Count - 1;
+        var more = others > 0 ? $"  + {others}" : "";
+        return $"{label}  {Math.Round(rect.Width)} × {Math.Round(rect.Height)}{more}";
     }
 
     private static void DrawTag(DrawingContext context, Rect anchor, string text, Color accent)

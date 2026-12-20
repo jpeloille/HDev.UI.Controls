@@ -22,6 +22,9 @@ public sealed class MaterializedView
     public Dictionary<XElement, Type?> Types { get; } = new();
     public List<DesignDiagnostic> Diagnostics { get; } = new();
 
+    /// <summary>Objets vivants des éléments de collection (onglets, colonnes…).</summary>
+    public Dictionary<XElement, object> Items { get; } = new();
+
     public Control? ControlOf(XElement element) => Controls.GetValueOrDefault(element);
     public Type? TypeOf(XElement element) => Types.GetValueOrDefault(element);
 }
@@ -102,6 +105,7 @@ public sealed class DesignMaterializer
 
         ApplyAttributes(view, element, control, type!, parentType);
         ApplyPropertyElements(element, control);
+        ApplyCollections(view, element, control, type!);
         BuildChildren(view, element, control, type!);
         ApplyDesignTimeSize(element, control, type!);
         return control;
@@ -242,6 +246,80 @@ public sealed class DesignMaterializer
         if (pi?.SetMethod?.IsPublic == true && XamlValues.IsEditable(pi.PropertyType))
             return new DesignProperty(name, pi.PropertyType, PropertyCatalog.CategoryBehavior, null, pi);
         return null;
+    }
+
+    /// <summary>
+    /// Collections écrites en éléments de propriété (onglets, items, colonnes) : chaque élément
+    /// est instancié, ses attributs appliqués, et il est ajouté à la collection du contrôle vivant.
+    /// </summary>
+    private void ApplyCollections(MaterializedView view, XElement element, Control control, Type type)
+    {
+        foreach (var collection in CollectionCatalog.For(type))
+        {
+            var holder = DesignDocument.CollectionElement(element, collection.Name);
+            if (holder == null) continue;
+            System.Collections.IList? list;
+            try { list = collection.Property.GetValue(control) as System.Collections.IList; }
+            catch (Exception) { list = null; }
+            if (list == null)
+            {
+                view.Diagnostics.Add(new DesignDiagnostic(element, $"{type.Name}.{collection.Name} : collection absente"));
+                continue;
+            }
+            try { list.Clear(); }
+            catch (Exception) { /* collection qui refuse Clear : on ajoute à la suite */ }
+            foreach (var itemElement in holder.Elements())
+            {
+                var item = CreateItem(view, itemElement, collection);
+                if (item == null) continue;
+                try { list.Add(item); }
+                catch (Exception ex)
+                {
+                    view.Diagnostics.Add(new DesignDiagnostic(itemElement, $"{collection.Name} : {(ex.InnerException ?? ex).Message}"));
+                }
+            }
+        }
+    }
+
+    private object? CreateItem(MaterializedView view, XElement itemElement, DesignCollection collection)
+    {
+        if (itemElement.Name == CollectionCatalog.StringElement) return itemElement.Value;
+        var itemType = _resolver.Resolve(itemElement.Name);
+        if (itemType == null || !collection.ItemType.IsAssignableFrom(itemType))
+        {
+            view.Diagnostics.Add(new DesignDiagnostic(itemElement, $"{collection.Name} : type inattendu {itemElement.Name.LocalName}"));
+            return null;
+        }
+        object item;
+        try { item = Activator.CreateInstance(itemType)!; }
+        catch (Exception ex)
+        {
+            view.Diagnostics.Add(new DesignDiagnostic(itemElement, $"{itemType.Name} : {(ex.InnerException ?? ex).Message}"));
+            return null;
+        }
+        view.Items[itemElement] = item;
+        foreach (var attribute in DesignDocument.PropertyAttributes(itemElement))
+        {
+            if (attribute.Name.NamespaceName == XamlTypeResolver.XamlNs || XamlValues.IsMarkupExtension(attribute.Value)) continue;
+            var name = DesignDocument.XamlNameOf(attribute);
+            var property = PropertyCatalog.Find(itemType, name);
+            if (property == null)
+            {
+                view.Diagnostics.Add(new DesignDiagnostic(itemElement, $"{itemType.Name}.{name} : propriété inconnue du designer"));
+                continue;
+            }
+            if (XamlValues.TryParse(attribute.Value, property.PropertyType, out var value, out var error) && property.TrySetValue(item, value))
+                continue;
+            view.Diagnostics.Add(new DesignDiagnostic(itemElement, $"{itemType.Name}.{name} : {error ?? "valeur refusée"}"));
+        }
+        // Contenu d'un onglet : dessiné, pas sélectionnable (il n'est pas dans la structure)
+        if (itemElement.Elements().FirstOrDefault(e => !DesignDocument.IsPropertyElement(e)) is { } child
+            && itemType.GetProperty("Content") is { CanWrite: true } content && typeof(Control).IsAssignableFrom(content.PropertyType))
+        {
+            try { content.SetValue(item, Create(view, child, null)); }
+            catch (Exception) { }
+        }
+        return item;
     }
 
     /// <summary>Éléments de propriété compris : définitions de lignes/colonnes de Grid.</summary>

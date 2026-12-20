@@ -15,13 +15,13 @@ public sealed record DesignProperty(string XamlName, Type PropertyType, string C
 {
     public bool IsAttached => XamlName.Contains('.');
 
-    /// <summary>Valeur effective sur un contrôle vivant (pour l'afficher quand l'attribut n'est pas posé).</summary>
-    public object? GetValue(Control control)
+    /// <summary>Valeur effective sur un contrôle vivant, ou sur un élément de collection (onglet, colonne).</summary>
+    public object? GetValue(object target)
     {
         try
         {
-            if (Avalonia != null) return control.GetValue(Avalonia);
-            return Clr?.GetValue(control);
+            if (Avalonia != null) return target is AvaloniaObject ao ? ao.GetValue(Avalonia) : null;
+            return Clr?.GetValue(target);
         }
         catch (Exception)
         {
@@ -29,13 +29,17 @@ public sealed record DesignProperty(string XamlName, Type PropertyType, string C
         }
     }
 
-    /// <summary>Applique une valeur à un contrôle vivant. Faux si le contrôle la refuse.</summary>
-    public bool TrySetValue(Control control, object? value)
+    /// <summary>Applique une valeur à un contrôle vivant ou à un élément de collection. Faux s'il la refuse.</summary>
+    public bool TrySetValue(object target, object? value)
     {
         try
         {
-            if (Avalonia != null) control.SetValue(Avalonia, value);
-            else Clr?.SetValue(control, value);
+            if (Avalonia != null)
+            {
+                if (target is not AvaloniaObject ao) return false;
+                ao.SetValue(Avalonia, value);
+            }
+            else Clr?.SetValue(target, value);
             return true;
         }
         catch (Exception)
@@ -107,7 +111,11 @@ public static class PropertyCatalog
         var list = new List<DesignProperty>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var p in AvaloniaPropertyRegistry.Instance.GetRegistered(type))
+        // Éléments de collection (onglet, colonne) : pas forcément des objets Avalonia
+        var avaloniaProperties = typeof(AvaloniaObject).IsAssignableFrom(type)
+            ? AvaloniaPropertyRegistry.Instance.GetRegistered(type)
+            : (IReadOnlyList<AvaloniaProperty>)Array.Empty<AvaloniaProperty>();
+        foreach (var p in avaloniaProperties)
         {
             if (p.IsReadOnly || Hidden.Contains(p.Name) || !XamlValues.IsEditable(p.PropertyType)) continue;
             if (!seen.Add(p.Name)) continue;

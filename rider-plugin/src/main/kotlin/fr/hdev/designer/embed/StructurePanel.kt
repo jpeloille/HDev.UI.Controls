@@ -19,7 +19,7 @@ import javax.swing.tree.DefaultTreeModel
 import javax.swing.tree.TreePath
 import javax.swing.tree.TreeSelectionModel
 
-/** L'arbre « Structure » de la vue : type, x:Name et texte de chaque élément. Cliquer sélectionne. */
+/** L'arbre « Structure » de la vue : type, x:Name et texte de chaque élément. Cliquer sélectionne, Ctrl+clic ajoute. */
 class StructurePanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLayout()) {
 
     data class Node(val type: String, val name: String?, val hint: String?, val path: List<Int>)
@@ -33,7 +33,7 @@ class StructurePanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLayo
     init {
         tree.isRootVisible = true
         tree.showsRootHandles = true
-        tree.selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
+        tree.selectionModel.selectionMode = TreeSelectionModel.DISCONTIGUOUS_TREE_SELECTION
         tree.cellRenderer = object : ColoredTreeCellRenderer() {
             override fun customizeCellRenderer(tree: JTree, value: Any?, selected: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean) {
                 val node = (value as? DefaultMutableTreeNode)?.userObject as? Node ?: return
@@ -44,11 +44,19 @@ class StructurePanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLayo
         }
         tree.addTreeSelectionListener {
             if (syncing) return@addTreeSelectionListener
-            val node = (tree.lastSelectedPathComponent as? DefaultMutableTreeNode)?.userObject as? Node ?: return@addTreeSelectionListener
-            sink(JsonObject().apply {
-                addProperty("type", "select")
-                add("path", JsonArray().apply { node.path.forEach { add(it) } })
-            })
+            val nodes = tree.selectionPaths.orEmpty().mapNotNull { ((it.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Node) }
+            val lead = (tree.leadSelectionPath?.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? Node
+            if (nodes.isEmpty()) return@addTreeSelectionListener
+            fun json(path: List<Int>) = JsonArray().apply { path.forEach { add(it) } }
+            if (nodes.size == 1) {
+                sink(JsonObject().apply { addProperty("type", "select"); add("path", json(nodes[0].path)) })
+            } else {
+                sink(JsonObject().apply {
+                    addProperty("type", "selectMany")
+                    add("paths", JsonArray().apply { nodes.forEach { add(json(it.path)) } })
+                    add("primary", json((lead?.takeIf { it in nodes } ?: nodes.last()).path))
+                })
+            }
         }
         val title = JBLabel("STRUCTURE").apply {
             font = JBUI.Fonts.smallFont().deriveFont(Font.BOLD)
@@ -73,13 +81,16 @@ class StructurePanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLayo
                 TreeUtil.expandAll(tree)
             }
             val selection = state.get("selection")?.takeIf { it.isJsonArray }?.asJsonArray?.map { it.asInt }
-            val target = selection?.let { find(root, it) }
-            if (target == null) {
+            val all = state.getAsJsonArray("selections")?.mapNotNull { e -> e.takeIf { it.isJsonArray }?.asJsonArray?.map { it.asInt } }
+                ?: listOfNotNull(selection)
+            val primary = selection?.let { find(root, it) }
+            if (primary == null) {
                 tree.clearSelection()
             } else {
-                val path = TreePath(target.path)
-                tree.selectionPath = path
-                tree.scrollPathToVisible(path)
+                // Le principal en dernier : il devient la sélection « de tête » de l'arbre
+                val paths = (all.filter { it != selection } + listOf(selection)).mapNotNull { find(root, it) }.map { TreePath(it.path) }
+                tree.selectionPaths = paths.toTypedArray()
+                tree.scrollPathToVisible(TreePath(primary.path))
             }
         } finally {
             syncing = false

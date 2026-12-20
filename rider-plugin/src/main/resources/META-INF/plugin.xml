@@ -16,6 +16,10 @@
       tape dans le texte revient sur la surface.</li>
       <li>Cliquer un contrôle place le curseur du texte sur sa balise ; déplacer le curseur dans le
           texte sélectionne le contrôle (vue Partagé).</li>
+      <li>Double-clic ou F2 : texte du contrôle saisi sur place. Sélection multiple (Ctrl+clic,
+          cadre), menu Aligner et même taille.</li>
+      <li>Éditeurs de collections : onglets, items de liste, colonnes de grille.</li>
+      <li>Les UserControls du projet (compilé) dans la boîte à outils.</li>
       <li>Net sur les écrans HiDPI ; un seul processus designer pour toute la solution.</li>
       <li>La mise en forme du fichier est préservée : seuls les attributs touchés changent.</li>
       <li>Toujours possible : <b>Ouvrir dans le designer HDev</b> en fenêtre séparée (clic droit, menu Outils).</li>

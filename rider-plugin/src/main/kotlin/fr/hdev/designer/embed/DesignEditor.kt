@@ -24,6 +24,7 @@ import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
@@ -68,6 +69,7 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
     private val textAlarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
     private val caretAlarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
     private var textEditor: Editor? = null
+    private var collectionDialog: CollectionEditorDialog? = null
     private var movingCaret = false
     private val root = JPanel(BorderLayout())
     private var started = false
@@ -106,6 +108,10 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
         root.add(outer, BorderLayout.CENTER)
 
         installShortcuts()
+        surface.onDoubleClick = { x, y ->
+            send(JsonObject().apply { addProperty("type", "editText"); addProperty("x", x); addProperty("y", y) })
+        }
+        properties.onEditCollection = ::openCollection
         surface.onResize = { w, h ->
             if (connected) send(JsonObject().apply {
                 addProperty("type", "resize"); addProperty("width", w); addProperty("height", h)
@@ -218,7 +224,12 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
             "catalog" -> palette.setCatalog(body)
             "state" -> applyState(body)
             "text" -> applyHostText(body.str("text") ?: return)
-            "propertyError" -> properties.error(body.str("name") ?: return, body.str("message").orEmpty())
+            "propertyError" -> {
+                val name = body.str("name") ?: return
+                properties.error(name, body.str("message").orEmpty())
+                collectionDialog?.propertyError(name, body.str("message").orEmpty())
+            }
+            "inlineEdit" -> showInlineEditor(body)
             "parseError" -> { parseError = body.str("message"); updateStatus() }
         }
     }
@@ -259,8 +270,35 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
         })
     }
 
+    /** L'hôte a trouvé le texte du contrôle : zone de saisie posée dessus, sur la surface. */
+    private fun showInlineEditor(body: JsonObject) {
+        val path = body.get("path") ?: return
+        val property = body.str("property") ?: return
+        surface.showInlineEditor(
+            body.get("x").asDouble, body.get("y").asDouble, body.get("width").asDouble, body.get("height").asDouble,
+            body.get("fontSize")?.asDouble ?: 13.0, body.str("value").orEmpty(),
+        ) { text ->
+            send(JsonObject().apply {
+                addProperty("type", "inlineText"); add("path", path); addProperty("property", property); addProperty("value", text)
+            })
+        }
+    }
+
+    private fun openCollection(name: String) {
+        collectionDialog?.let { if (it.collection == name) { it.toFront(); return } else it.close(DialogWrapper.OK_EXIT_CODE) }
+        val dialog = CollectionEditorDialog(project, state.str("selectionType") ?: "", name, ::send)
+        dialog.onClosed = {
+            if (collectionDialog === dialog) collectionDialog = null
+            send(JsonObject().apply { addProperty("type", "collectionItem"); addProperty("index", -1) })
+        }
+        collectionDialog = dialog
+        dialog.update(state)
+        dialog.show()
+    }
+
     private fun applyState(body: JsonObject) {
         state = body
+        collectionDialog?.let { if (!it.update(body)) it.close(DialogWrapper.OK_EXIT_CODE) }
         body.getAsJsonObject("reveal")?.let { reveal(it.get("line").asInt, it.get("column").asInt) }
         palette.setArmed(body.str("tool"))
         structure.update(body)
@@ -309,6 +347,13 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
     private fun toolbarActions() = DefaultActionGroup().apply {
         add(simple("Supprimer", "Supprimer la sélection (Suppr)", AllIcons.General.Remove) { command("delete") })
         add(simple("Dupliquer", "Dupliquer la sélection (Ctrl+D)", AllIcons.Actions.Copy) { command("duplicate") })
+        add(object : DumbAwareAction("Modifier le texte", "Saisir le texte du contrôle sur la surface (F2 ou double-clic)", AllIcons.Actions.Edit) {
+            override fun actionPerformed(e: AnActionEvent) = send(JsonObject().apply { addProperty("type", "editText") })
+            override fun update(e: AnActionEvent) { e.presentation.isEnabled = state.get("canEditText")?.asBoolean == true }
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        })
+        addSeparator()
+        add(alignGroup())
         addSeparator()
         add(simple("Zoom arrière", "Zoom arrière (Ctrl+molette)", AllIcons.General.ZoomOut) { command("zoomOut") })
         add(simple("Zoom 100 %", "Revenir à 100 %", AllIcons.General.ActualZoom) { command("zoomReset") })
@@ -341,20 +386,58 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
         })
     }
 
+    /** Aligner et uniformiser une sélection multiple, sur l'élément principal (le dernier cliqué). */
+    private fun alignGroup() = DefaultActionGroup("Aligner", true).apply {
+        templatePresentation.icon = GlyphIcon(GlyphIcon.ALIGN_LEFT)
+        templatePresentation.description = "Aligner la sélection sur l'élément principal (Canvas)"
+        fun multi(text: String, glyph: String, run: () -> Unit) = object : DumbAwareAction(text, null, GlyphIcon(glyph)) {
+            override fun actionPerformed(e: AnActionEvent) = run()
+            override fun update(e: AnActionEvent) { e.presentation.isEnabled = (state.get("selectionCount")?.asInt ?: 0) >= 2 }
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        }
+        fun align(mode: String) = send(JsonObject().apply { addProperty("type", "command"); addProperty("name", "align"); addProperty("value", mode) })
+        fun size(which: String) = send(JsonObject().apply { addProperty("type", "command"); addProperty("name", "sameSize"); addProperty("value", which) })
+        add(multi("Aligner à gauche", GlyphIcon.ALIGN_LEFT) { align("Left") })
+        add(multi("Centrer horizontalement", GlyphIcon.ALIGN_CENTER_X) { align("CenterX") })
+        add(multi("Aligner à droite", GlyphIcon.ALIGN_RIGHT) { align("Right") })
+        addSeparator()
+        add(multi("Aligner en haut", GlyphIcon.ALIGN_TOP) { align("Top") })
+        add(multi("Centrer verticalement", GlyphIcon.ALIGN_CENTER_Y) { align("CenterY") })
+        add(multi("Aligner en bas", GlyphIcon.ALIGN_BOTTOM) { align("Bottom") })
+        addSeparator()
+        add(multi("Même largeur", GlyphIcon.SAME_WIDTH) { size("width") })
+        add(multi("Même hauteur", GlyphIcon.SAME_HEIGHT) { size("height") })
+        add(multi("Même taille", GlyphIcon.SAME_SIZE) { size("both") })
+        addSeparator()
+        add(object : DumbAwareAction("Tout sélectionner", "Sélectionner les contrôles du même conteneur (Ctrl+A)", AllIcons.Actions.Selectall) {
+            override fun actionPerformed(e: AnActionEvent) = command("selectAll")
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        })
+    }
+
     private fun simple(text: String, description: String, icon: javax.swing.Icon, run: () -> Unit) =
         object : DumbAwareAction(text, description, icon) {
             override fun actionPerformed(e: AnActionEvent) = run()
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
         }
 
-    /** Suppr, Ctrl+D et Échap sur la surface : prioritaires sur les actions de Rider du même raccourci. */
+    /**
+     * Suppr, Ctrl+D, Ctrl+A, F2 et Échap sur la surface : prioritaires sur les actions de Rider du
+     * même raccourci, sauf pendant la saisie d'un texte sur place (la touche va au champ).
+     */
     private fun installShortcuts() {
         fun bind(stroke: KeyStroke, run: () -> Unit) =
-            simple("", "", AllIcons.Empty) { run() }.registerCustomShortcutSet(CustomShortcutSet(KeyboardShortcut(stroke, null)), surface, this)
+            object : DumbAwareAction() {
+                override fun actionPerformed(e: AnActionEvent) = run()
+                override fun update(e: AnActionEvent) { e.presentation.isEnabled = !surface.isEditingText }
+                override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            }.registerCustomShortcutSet(CustomShortcutSet(KeyboardShortcut(stroke, null)), surface, this)
         bind(KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0)) { command("delete") }
         bind(KeyStroke.getKeyStroke(KeyEvent.VK_BACK_SPACE, 0)) { command("delete") }
         bind(KeyStroke.getKeyStroke(KeyEvent.VK_D, InputEvent.CTRL_DOWN_MASK)) { command("duplicate") }
         bind(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0)) { command("escape") }
+        bind(KeyStroke.getKeyStroke(KeyEvent.VK_A, InputEvent.CTRL_DOWN_MASK)) { command("selectAll") }
+        bind(KeyStroke.getKeyStroke(KeyEvent.VK_F2, 0)) { send(JsonObject().apply { addProperty("type", "editText") }) }
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -371,6 +454,8 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
     override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
     override fun getFile(): VirtualFile = file
     override fun dispose() {
+        collectionDialog?.close(DialogWrapper.CANCEL_EXIT_CODE)
+        collectionDialog = null
         if (session != 0) host.detach(session)
         session = 0
         connected = false
