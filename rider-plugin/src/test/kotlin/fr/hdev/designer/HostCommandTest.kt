@@ -52,6 +52,14 @@ class HostCommandTest {
     }
 
     @Test
+    fun `seules les vues ont le bandeau`() {
+        assertFalse(HostCommand.isViewContent("<?xml version=\"1.0\"?>\n<Application xmlns=\"https://github.com/avaloniaui\">"))
+        assertFalse(HostCommand.isViewContent("<!-- styles -->\n<Styles xmlns=\"https://github.com/avaloniaui\">"))
+        assertTrue(HostCommand.isViewContent("<UserControl xmlns=\"https://github.com/avaloniaui\">"))
+        assertTrue(HostCommand.isViewContent("<hdev:HDevWindow xmlns:hdev=\"x\">"))
+    }
+
+    @Test
     fun `fichiers concevables`() {
         assertTrue(HostCommand.isDesignableFile("MainWindow.axaml"))
         assertTrue(HostCommand.isDesignableFile("Ancien.XAML"))

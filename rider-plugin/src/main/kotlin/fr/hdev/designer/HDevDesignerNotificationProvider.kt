@@ -16,6 +16,8 @@ class HDevDesignerNotificationProvider : EditorNotificationProvider, DumbAware {
     override fun collectNotificationData(project: Project, file: VirtualFile): Function<in FileEditor, out JComponent?>? {
         if (!file.name.endsWith(".axaml", ignoreCase = true)) return null
         if (!HDevDesignerSettings.getInstance().state.showBanner) return null
+        val head = runCatching { String(file.contentsToByteArray().take(4096).toByteArray(), Charsets.UTF_8) }.getOrDefault("")
+        if (!HostCommand.isViewContent(head)) return null
         return Function { editor ->
             EditorNotificationPanel(editor, EditorNotificationPanel.Status.Info).apply {
                 text = HDevDesignerBundle.message("banner.text")

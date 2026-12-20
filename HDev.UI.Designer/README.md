@@ -22,7 +22,7 @@ designers DevExpress : **boîte à outils** à gauche, **surface** au centre, **
    ```
 
    puis *Settings › Plugins › ⚙ › Install Plugin from Disk…* →
-   `rider-plugin/build/distributions/hdev-designer-rider-0.1.0.zip`.
+   `rider-plugin/build/distributions/hdev-designer-rider-0.1.1.zip`.
 
    Si `hdev-designer` n'est pas dans le PATH (ni dans `~/.dotnet/tools`), indiquer la commande
    dans *Settings › Tools › HDev Designer* : un exécutable, ou le chemin de `hdev-designer.dll`
@@ -31,7 +31,7 @@ designers DevExpress : **boîte à outils** à gauche, **surface** au centre, **
 ## Utiliser
 
 Sur un fichier `.axaml` : bandeau en haut de l'éditeur, clic droit (éditeur, onglet, vue
-Projet), menu *Tools*, ou **Ctrl+Alt+Maj+D** → *Ouvrir dans le designer HDev*.
+Projet), menu *Tools*, → *Ouvrir dans le designer HDev* (sans raccourci par défaut : à associer dans Keymap si besoin).
 
 | Geste | Effet |
 |---|---|

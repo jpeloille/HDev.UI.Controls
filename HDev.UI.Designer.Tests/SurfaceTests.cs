@@ -134,6 +134,15 @@ public class SurfaceTests
     }
 
     [AvaloniaFact]
+    public void Application_files_say_they_are_not_views()
+    {
+        var doc = DesignDocument.Parse("<Application xmlns=\"https://github.com/avaloniaui\"><Application.Styles/></Application>");
+        var view = new DesignMaterializer(new XamlTypeResolver()).Build(doc);
+        Assert.IsType<UnknownElementPlaceholder>(view.Root);
+        Assert.Contains("pas une vue", view.Diagnostics.Single().Message);
+    }
+
+    [AvaloniaFact]
     public void Window_roots_are_simulated_by_a_frame()
     {
         var doc = DesignDocument.Parse("<Window xmlns=\"https://github.com/avaloniaui\" Title=\"Clients\" Width=\"500\" Height=\"300\"><TextBlock Text=\"x\"/></Window>");

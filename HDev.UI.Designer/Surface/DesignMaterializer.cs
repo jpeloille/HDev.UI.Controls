@@ -74,7 +74,10 @@ public sealed class DesignMaterializer
         if (type == null || !typeof(Control).IsAssignableFrom(type) || type.IsAbstract)
         {
             control = new UnknownElementPlaceholder(element.Name.LocalName);
-            view.Diagnostics.Add(new DesignDiagnostic(element, $"Type inconnu : {element.Name.LocalName}"));
+            view.Diagnostics.Add(new DesignDiagnostic(element, type != null && element.Parent == null
+                // App.axaml, Styles, ResourceDictionary : rien à dessiner
+                ? $"Ce fichier décrit un {type.Name}, pas une vue : ouvrez une Window ou un UserControl"
+                : $"Type inconnu : {element.Name.LocalName}"));
         }
         else
         {

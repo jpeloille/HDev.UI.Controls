@@ -61,6 +61,18 @@ object HostCommand {
         return if (space < 0) body to "" else body.substring(0, space) to body.substring(space + 1)
     }
 
+    /**
+     * Le fichier décrit-il une vue ? App.axaml (Application), un fichier de styles ou de
+     * ressources n'ont rien à dessiner : pas de bandeau dessus.
+     */
+    fun isViewContent(head: String): Boolean {
+        val root = Regex("""<\s*([\w.:]+)""").findAll(head)
+            .map { it.groupValues[1] }
+            .firstOrNull { !it.startsWith("?") && !it.startsWith("!") } ?: return true
+        val local = root.substringAfter(':')
+        return local !in setOf("Application", "Styles", "Style", "ResourceDictionary", "ControlTheme")
+    }
+
     fun isDesignableFile(name: String): Boolean =
         name.endsWith(".axaml", ignoreCase = true) || name.endsWith(".xaml", ignoreCase = true)
 }

@@ -42,7 +42,6 @@
                 text="Ouvrir dans le designer HDev"
                 description="Concevoir cette vue .axaml dans le designer visuel HDev"
                 icon="/icons/hdevDesigner.svg">
-            <keyboard-shortcut keymap="$default" first-keystroke="control alt shift D"/>
             <add-to-group group-id="EditorPopupMenu" anchor="first"/>
             <add-to-group group-id="ProjectViewPopupMenu" anchor="after" relative-to-action="OpenInBrowser"/>
             <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
