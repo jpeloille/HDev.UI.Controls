@@ -45,21 +45,26 @@ class EmbedHostTest {
                     socket.soTimeout = 60_000
                     val out = DataOutputStream(socket.getOutputStream())
                     val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-                    fun send(type: String, build: JsonObject.() -> Unit = {}) =
-                        EmbedWire.writeJson(out, JsonObject().apply { addProperty("type", type); build() })
+                    fun send(type: String, session: Int = 1, build: JsonObject.() -> Unit = {}) =
+                        EmbedWire.writeJson(out, JsonObject().apply { addProperty("type", type); addProperty("session", session); build() })
 
+                    // Écran HiDPI : 640 × 480 points, image de 1280 × 960 pixels
                     send("open") {
                         addProperty("path", "/tmp/Vue.axaml"); addProperty("text", view)
                         addProperty("width", 640); addProperty("height", 480)
+                        addProperty("pixelRatio", 2.0); addProperty("scale", 2.0)
                     }
 
                     val seen = mutableSetOf<String>()
                     var frameRows = 0
                     var state: JsonObject? = null
-                    while (!(seen.contains("catalog") && state?.has("outline") == true && frameRows >= 480)) {
+                    while (!(seen.contains("catalog") && state?.has("outline") == true && frameRows >= 960)) {
                         when (val m = EmbedWire.read(input)!!) {
-                            is HostMessage.Json -> { seen += m.type; if (m.type == "state") state = m.body }
-                            is HostMessage.Frame -> { assertEquals(640, m.width); frameRows += m.rows }
+                            is HostMessage.Json -> {
+                                assertEquals(1, m.body.get("session").asInt)
+                                seen += m.type; if (m.type == "state") state = m.body
+                            }
+                            is HostMessage.Frame -> { assertEquals(1, m.session); assertEquals(1280, m.width); frameRows += m.rows }
                         }
                     }
                     assertEquals("UserControl", state!!.getAsJsonObject("outline").get("type").asString)
@@ -72,6 +77,15 @@ class EmbedHostTest {
                         if (m is HostMessage.Json && m.type == "text") text = m.body.get("text").asString
                     }
                     assertEquals(view.replace("Placeholder=\"Nom\"", "Placeholder=\"Nom de famille\""), text)
+
+                    // Curseur du texte sur la ligne du StackPanel : il est sélectionné sur la surface
+                    send("caret") { addProperty("line", 5); addProperty("column", 8) }
+                    var selected: String? = null
+                    while (selected != "StackPanel") {
+                        val m = EmbedWire.read(input)!!
+                        if (m is HostMessage.Json && m.type == "state") selected = m.body.get("selectionType")?.asString
+                    }
+                    send("close")
                 }
                 assertTrue("l'hôte doit s'arrêter quand la socket se ferme", process.waitFor(20, TimeUnit.SECONDS))
             } finally {

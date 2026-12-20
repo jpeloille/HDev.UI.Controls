@@ -29,7 +29,9 @@ class DesignEditorProvider : FileEditorProvider, DumbAware {
 
     override fun createEditor(project: Project, file: VirtualFile): FileEditor {
         val text = TextEditorProvider.getInstance().createEditor(project, file) as TextEditor
-        return TextEditorWithPreview(text, DesignEditor(project, file), "HDev Designer", TextEditorWithPreview.Layout.SHOW_PREVIEW, false)
+        val design = DesignEditor(project, file)
+        design.linkTextEditor(text.editor)
+        return TextEditorWithPreview(text, design, "HDev Designer", TextEditorWithPreview.Layout.SHOW_PREVIEW, false)
     }
 
     override fun getEditorTypeId(): String = "hdev-designer"

@@ -40,12 +40,12 @@ class EmbedPureTest {
 
     @Test
     fun `frames decode BGRA bytes into ARGB ints`() {
-        val buf = ByteBuffer.allocate(16 + 8)
-        buf.putInt(2).putInt(5).putInt(3).putInt(1)
+        val buf = ByteBuffer.allocate(20 + 8)
+        buf.putInt(9).putInt(2).putInt(5).putInt(3).putInt(1)
         // pixel 1 : B=1 G=2 R=3 A=255 ; pixel 2 : B=0x10 G=0x20 R=0x30 A=0x80
         buf.put(byteArrayOf(1, 2, 3, -1, 0x10, 0x20, 0x30, 0x80.toByte()))
         val frame = EmbedWire.decodeFrame(buf.array())
-        assertEquals(2, frame.width); assertEquals(5, frame.height); assertEquals(3, frame.firstRow); assertEquals(1, frame.rows)
+        assertEquals(9, frame.session); assertEquals(2, frame.width); assertEquals(5, frame.height); assertEquals(3, frame.firstRow); assertEquals(1, frame.rows)
         assertEquals(0xFF030201.toInt(), frame.pixels[0])
         assertEquals(0x80302010.toInt(), frame.pixels[1])
     }

@@ -11,6 +11,10 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.KeyboardShortcut
 import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.ScrollType
+import com.intellij.openapi.editor.event.CaretEvent
+import com.intellij.openapi.editor.event.CaretListener
 import com.intellij.openapi.editor.event.DocumentEvent
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -20,7 +24,6 @@ import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
@@ -51,10 +54,11 @@ import javax.swing.KeyStroke
  * sur la surface après une courte pause.
  */
 class DesignEditor(private val project: Project, private val file: VirtualFile) :
-    UserDataHolderBase(), FileEditor, DesignerConnection.Listener {
+    UserDataHolderBase(), FileEditor, DesignerHostService.Client {
 
     private val document: Document? = FileDocumentManager.getInstance().getDocument(file)
-    private val connection = DesignerConnection(this, file.parent?.path)
+    private val host = DesignerHostService.getInstance(project)
+    private var session = 0
     private val surface = SurfacePanel(::send)
     private val palette = PalettePanel(::send)
     private val structure = StructurePanel(::send)
@@ -62,6 +66,9 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
     private val breadcrumb = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(2), JBUI.scale(3)))
     private val status = JBLabel()
     private val textAlarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
+    private val caretAlarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
+    private var textEditor: Editor? = null
+    private var movingCaret = false
     private val root = JPanel(BorderLayout())
     private var started = false
     private var connected = false
@@ -71,8 +78,6 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
     private var parseError: String? = null
 
     init {
-        Disposer.register(this, connection)
-
         val center = JPanel(BorderLayout())
         val toolbar = ActionManager.getInstance().createActionToolbar("HDevDesigner", toolbarActions(), true)
         toolbar.targetComponent = surface
@@ -102,7 +107,10 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
 
         installShortcuts()
         surface.onResize = { w, h ->
-            if (connected) send(JsonObject().apply { addProperty("type", "resize"); addProperty("width", w); addProperty("height", h) })
+            if (connected) send(JsonObject().apply {
+                addProperty("type", "resize"); addProperty("width", w); addProperty("height", h)
+                surface.addScale(this)
+            })
         }
 
         document?.addDocumentListener(object : DocumentListener {
@@ -122,14 +130,67 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
     private fun start() {
         if (started) return
         started = true
-        connection.start()
+        session = host.attach(this)
+    }
+
+    /**
+     * L'éditeur de texte de l'onglet (vue Texte ou Partagé de Rider). La sélection de la
+     * surface y place le curseur sur la balise, et le curseur, quand on y clique ou s'y
+     * déplace, sélectionne le contrôle sur la surface.
+     */
+    fun linkTextEditor(editor: Editor) {
+        textEditor = editor
+        editor.caretModel.addCaretListener(object : CaretListener {
+            override fun caretPositionChanged(event: CaretEvent) {
+                if (movingCaret || applyingHostText || !connected || !editor.component.isShowing) return
+                caretAlarm.cancelAllRequests()
+                caretAlarm.addRequest({ sendCaret() }, 150)
+            }
+        }, this)
+    }
+
+    private fun sendCaret() {
+        val editor = textEditor ?: return
+        // Le texte tapé doit arriver avant la position, qui s'y rapporte
+        if (!textAlarm.isEmpty) {
+            caretAlarm.addRequest({ sendCaret() }, 100)
+            return
+        }
+        val doc = editor.document
+        val offset = editor.caretModel.offset.coerceIn(0, doc.textLength)
+        val line = doc.getLineNumber(offset)
+        send(JsonObject().apply {
+            addProperty("type", "caret")
+            addProperty("line", line + 1)
+            addProperty("column", offset - doc.getLineStartOffset(line) + 1)
+        })
+    }
+
+    /** La sélection a changé sur la surface : le curseur du texte va sur sa balise. */
+    private fun reveal(line: Int, column: Int) {
+        val editor = textEditor ?: return
+        val doc = editor.document
+        if (doc.lineCount == 0) return
+        val l = (line - 1).coerceIn(0, doc.lineCount - 1)
+        val offset = (doc.getLineStartOffset(l) + column - 1).coerceIn(doc.getLineStartOffset(l), doc.getLineEndOffset(l))
+        movingCaret = true
+        try {
+            editor.caretModel.removeSecondaryCarets()
+            editor.caretModel.moveToOffset(offset)
+            editor.selectionModel.removeSelection()
+            editor.scrollingModel.scrollToCaret(ScrollType.MAKE_VISIBLE)
+        } finally {
+            movingCaret = false
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════
     // LIAISON
     // ═══════════════════════════════════════════════════════════════
 
-    private fun send(message: JsonObject) = connection.send(message)
+    private fun send(message: JsonObject) {
+        if (connected && session != 0) host.send(session, message)
+    }
 
     private fun command(name: String, value: Boolean? = null) = send(JsonObject().apply {
         addProperty("type", "command")
@@ -146,6 +207,7 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
             addProperty("text", document?.text ?: String(file.contentsToByteArray(), file.charset))
             addProperty("width", surface.width.coerceAtLeast(200))
             addProperty("height", surface.height.coerceAtLeast(200))
+            surface.addScale(this)
             addProperty("dark", dark)
         })
     }
@@ -165,6 +227,8 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
 
     override fun failed(detail: String) {
         connected = false
+        status.text = ""
+        palette.setArmed(null)
         surface.placeholder = if (detail == DesignerConnection.NOT_FOUND)
             "L'outil hdev-designer est introuvable.\n" +
                 "Installez-le : dotnet tool install -g HDev.UI.Designer.Host\n" +
@@ -197,6 +261,7 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
 
     private fun applyState(body: JsonObject) {
         state = body
+        body.getAsJsonObject("reveal")?.let { reveal(it.get("line").asInt, it.get("column").asInt) }
         palette.setArmed(body.str("tool"))
         structure.update(body)
         properties.update(body)
@@ -267,6 +332,10 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
             FileDocumentManager.getInstance().saveDocument(document ?: return@simple)
             HDevDesignerLauncher.getInstance(project).open(file)
         })
+        add(simple("Relancer le designer", "Redémarrer l'hôte du designer (tous les onglets rouvrent leur vue)", AllIcons.Actions.Restart) {
+            surface.placeholder = "Démarrage du designer…"
+            host.restart()
+        })
         add(simple("Réglages", "Réglages du designer HDev", AllIcons.General.Settings) {
             ShowSettingsUtil.getInstance().showSettingsDialog(project, HDevDesignerConfigurable::class.java)
         })
@@ -301,5 +370,9 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
     override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
     override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
     override fun getFile(): VirtualFile = file
-    override fun dispose() {}
+    override fun dispose() {
+        if (session != 0) host.detach(session)
+        session = 0
+        connected = false
+    }
 }

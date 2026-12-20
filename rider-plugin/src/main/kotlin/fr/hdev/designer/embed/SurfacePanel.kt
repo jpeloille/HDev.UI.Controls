@@ -1,6 +1,7 @@
 package fr.hdev.designer.embed
 
 import com.intellij.ui.JBColor
+import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import java.awt.Graphics
@@ -28,8 +29,9 @@ import javax.swing.SwingUtilities
 
 /**
  * La surface diffusée : l'image envoyée par l'hôte, et en retour la souris, le clavier
- * et les dépôts de tuiles de la boîte à outils. Les coordonnées sont celles de l'image
- * (l'hôte rend à la taille logique du composant).
+ * et les dépôts de tuiles de la boîte à outils. Les coordonnées envoyées sont en points
+ * logiques du composant ; l'hôte rend l'image en pixels de l'écran ([pixelRatio] par
+ * point), que l'on dessine ici un pour un : nette sur un écran HiDPI.
  */
 class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JComponent() {
 
@@ -38,8 +40,20 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
     var placeholder: String? = "Démarrage du designer…"
         set(value) { field = value; repaint() }
 
-    /** Appelé quand la taille change (pour « resize »). */
+    /** Appelé quand la taille change (pour « resize »), et quand l'échelle de l'écran change. */
     var onResize: ((Int, Int) -> Unit)? = null
+
+    /** Pixels de l'écran par point logique (1 ; 1,25 ; 2…). */
+    val pixelRatio: Double get() = JBUIScale.sysScale(this).toDouble().coerceIn(0.5, 4.0)
+
+    /** Agrandissement du contenu de la vue : écran HiDPI et échelle de l'interface de Rider. */
+    val contentScale: Double get() = pixelRatio * JBUIScale.scale(1f).toDouble()
+
+    /** Ajoute l'échelle à un message « open » ou « resize ». */
+    fun addScale(message: com.google.gson.JsonObject) {
+        message.addProperty("pixelRatio", pixelRatio)
+        message.addProperty("scale", contentScale)
+    }
 
     init {
         isFocusable = true
@@ -79,6 +93,10 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
                 if (width > 0 && height > 0) onResize?.invoke(width, height)
             }
         })
+        // Fenêtre déplacée sur un écran d'une autre échelle
+        addPropertyChangeListener("graphicsConfiguration") {
+            if (width > 0 && height > 0) onResize?.invoke(width, height)
+        }
 
         dropTarget = DropTarget(this, DnDConstants.ACTION_COPY, object : DropTargetAdapter() {
             override fun dragEnter(e: DropTargetDragEvent) = dragOver(e)
@@ -143,7 +161,9 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
             System.arraycopy(frame.pixels, 0, data, frame.firstRow * frame.width, frame.pixels.size)
         }
         placeholder = null
-        repaint(0, frame.firstRow, frame.width, frame.rows)
+        val ratio = pixelRatio
+        val top = Math.floor(frame.firstRow / ratio).toInt()
+        repaint(0, top, width, Math.ceil(frame.rows / ratio).toInt() + 2)
     }
 
     override fun paintComponent(g: Graphics) {
@@ -165,7 +185,16 @@ class SurfacePanel(private val sink: (com.google.gson.JsonObject) -> Unit) : JCo
             return
         }
         synchronized(lock) {
-            image?.let { g2.drawImage(it, 0, 0, it.width, it.height, null) }
+            val img = image ?: return
+            val g = g2.create() as Graphics2D
+            try {
+                // L'image est en pixels de l'écran : à l'échelle 1/ratio, un pixel d'image = un pixel d'écran
+                val ratio = pixelRatio
+                g.scale(1 / ratio, 1 / ratio)
+                g.drawImage(img, 0, 0, null)
+            } finally {
+                g.dispose()
+            }
         }
     }
 

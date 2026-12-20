@@ -11,8 +11,8 @@ namespace HDev.UI.Designer.Embedding;
 /// <c>DataInputStream.readInt</c> côté Java), puis le contenu.
 /// <list type="bullet">
 /// <item><see cref="Json"/> : un objet JSON en UTF-8, avec un champ <c>type</c>.</item>
-/// <item><see cref="Frame"/> : une bande d'image de la surface : largeur, hauteur totale,
-/// première ligne, nombre de lignes (4 entiers gros-boutistes), puis les pixels BGRA
+/// <item><see cref="Frame"/> : une bande d'image de la surface : session, largeur, hauteur
+/// totale, première ligne, nombre de lignes (5 entiers gros-boutistes), puis les pixels BGRA
 /// prémultipliés de ces lignes. Seules les lignes qui ont changé sont envoyées.</item>
 /// </list>
 /// </summary>
@@ -20,6 +20,9 @@ public static class EmbedProtocol
 {
     public const byte Json = 1;
     public const byte Frame = 2;
+
+    /// <summary>En-tête d'une bande d'image : session, largeur, hauteur, première ligne, lignes.</summary>
+    public const int FrameHeader = 20;
 
     /// <summary>Taille maximale d'un message lu (garde-fou contre un flux corrompu).</summary>
     public const int MaxMessage = 256 * 1024 * 1024;
@@ -32,14 +35,15 @@ public static class EmbedProtocol
         stream.Flush();
     }
 
-    public static void WriteFrame(Stream stream, int width, int height, int firstRow, int rows, ReadOnlySpan<byte> pixels)
+    public static void WriteFrame(Stream stream, int session, int width, int height, int firstRow, int rows, ReadOnlySpan<byte> pixels)
     {
-        WriteHeader(stream, Frame, 16 + pixels.Length);
-        Span<byte> head = stackalloc byte[16];
-        BinaryPrimitives.WriteInt32BigEndian(head, width);
-        BinaryPrimitives.WriteInt32BigEndian(head[4..], height);
-        BinaryPrimitives.WriteInt32BigEndian(head[8..], firstRow);
-        BinaryPrimitives.WriteInt32BigEndian(head[12..], rows);
+        WriteHeader(stream, Frame, FrameHeader + pixels.Length);
+        Span<byte> head = stackalloc byte[FrameHeader];
+        BinaryPrimitives.WriteInt32BigEndian(head, session);
+        BinaryPrimitives.WriteInt32BigEndian(head[4..], width);
+        BinaryPrimitives.WriteInt32BigEndian(head[8..], height);
+        BinaryPrimitives.WriteInt32BigEndian(head[12..], firstRow);
+        BinaryPrimitives.WriteInt32BigEndian(head[16..], rows);
         stream.Write(head);
         stream.Write(pixels);
         stream.Flush();

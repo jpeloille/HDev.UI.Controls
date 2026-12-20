@@ -11,6 +11,11 @@ Avalonia (`hdev-designer --embed`), qui la transmet image par image. Le texte re
 l'éditeur Rider : Ctrl+Z de Rider annule aussi les modifications faites à la souris. L'ancienne
 fenêtre séparée reste disponible (bouton *Ouvrir dans une fenêtre*, ou réglage décoché).
 
+Depuis la v0.4 : un seul hôte sert tous les onglets de la solution (arrêté une minute après
+la fermeture du dernier), l'image est rendue en pixels de l'écran (nette en HiDPI), et la
+surface est reliée au texte : sélectionner un contrôle place le curseur sur sa balise,
+déplacer le curseur dans le texte (vue *Partagé* de Rider) sélectionne le contrôle.
+
 ![Designer](../docs/designer/designer-clair.png)
 
 | Thème sombre | Mode *Partagé* (surface et XAML synchronisés) |
@@ -33,7 +38,7 @@ fenêtre séparée reste disponible (bouton *Ouvrir dans une fenêtre*, ou régl
    ```
 
    puis *Settings › Plugins › ⚙ › Install Plugin from Disk…* →
-   `rider-plugin/build/distributions/hdev-designer-rider-0.3.0.zip`.
+   `rider-plugin/build/distributions/hdev-designer-rider-0.4.0.zip`.
 
    Si `hdev-designer` n'est pas dans le PATH (ni dans `~/.dotnet/tools`), indiquer la commande
    dans *Settings › Tools › HDev Designer* : un exécutable, ou le chemin de `hdev-designer.dll`
@@ -103,16 +108,20 @@ automatiquement (si le designer n'a rien de non enregistré).
 | `Inspector/HDevPropertyGrid.cs` | Inspecteur de propriétés |
 | `HDevViewDesigner.cs` | Le designer complet (barre d'outils, panneaux, raccourcis, fichier) |
 | `Embedding/EmbedProtocol.cs` | Trames du mode intégré (JSON, images) |
-| `Embedding/EmbedSession.cs` | Session intégrée : surface hors écran, messages Rider, état, images (lignes modifiées seulement) |
+| `Embedding/EmbedHost.cs` | Un hôte, plusieurs onglets : une session (fenêtre hors écran) par onglet |
+| `Embedding/EmbedSession.cs` | Session intégrée : surface hors écran, messages Rider, état, images (lignes modifiées seulement), échelle HiDPI |
+| `Embedding/XamlPositions.cs` | Élément ⇄ ligne et colonne de sa balise dans le texte |
 | `../HDev.UI.Designer.Host` | L'exécutable `hdev-designer` lancé par Rider (`Embedded.cs` : mode `--embed`) |
 | `../rider-plugin` | Le plugin Rider (Kotlin) |
 
 **Mode intégré (v0.3).** Le plugin ouvre un port local (127.0.0.1) et lance
 `hdev-designer --embed <port>`. Chaque trame : 1 octet de nature (1 = JSON, 2 = image),
-longueur sur 4 octets gros-boutiste, corps. Rider → hôte : `open`, `resize`, `mouse`, `key`,
-`text`, `select`, `set`, `tool`, `insert`, `drop`, `command`, `theme`. Hôte → Rider : `catalog`,
-`state` (structure, sélection, propriétés), `text`, `propertyError`, `parseError`, et les images
-BGRA de la surface. Le document Rider est la référence : l'hôte renvoie le texte complet après
+longueur sur 4 octets gros-boutiste, corps. Chaque message porte le numéro de `session` de son
+onglet (une bande d'image aussi, en tête). Rider → hôte : `open` et `resize` (taille en points,
+`pixelRatio`, `scale`), `close`, `mouse`, `key`, `text`, `select`, `caret`, `set`, `tool`,
+`insert`, `drop`, `command`, `theme`. Hôte → Rider : `catalog`, `state` (structure, sélection,
+propriétés, et `reveal` : ligne et colonne de la balise sélectionnée), `text`, `propertyError`,
+`parseError`, et les images BGRA de la surface. Le document Rider est la référence : l'hôte renvoie le texte complet après
 chaque modification, le plugin l'applique par un remplacement minimal.
 
 **Fenêtre séparée.** Dialogue Rider ⇄ hôte, une ligne par message : l'hôte écrit `hdev-designer:ready` et
@@ -127,7 +136,7 @@ hdev-designer Vue.axaml --screenshot apercu.png [--select 0/1] [--dark] [--width
 
 ## Tests
 
-`dotnet test HDev.UI.Designer.Tests` (82 tests : préservation du fichier, structure,
+`dotnet test HDev.UI.Designer.Tests` (86 tests : préservation du fichier, structure,
 annulation, catalogues, valeurs, et interactions réelles à la souris et au clavier sur
 Avalonia.Headless, et session intégrée) ; `cd rider-plugin && ./gradlew test` (17 tests :
 commande, protocole, tracés SVG, et un essai de bout en bout avec le vrai `hdev-designer.dll`
@@ -136,7 +145,7 @@ s'il est compilé en Debug).
 Captures de cette page : `hdev-designer vue.axaml --screenshot x.png --select 0/1/0/0
 [--dark] [--view design|partage|xaml] --width 1440 --height 900`.
 
-## Limites connues (v0.3)
+## Limites connues (v0.4)
 
 - Pas de multi-sélection ni de copier/coller entre vues.
 - L'édition des collections internes (onglets d'un `HDevTabControl`, items d'un

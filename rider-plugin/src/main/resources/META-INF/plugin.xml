@@ -14,6 +14,9 @@
       Rider ; la surface est dessinée par l'hôte avec les vrais contrôles HDev.</li>
       <li>Ce que fait la surface est écrit dans le document de Rider (Ctrl+Z l'annule) ; ce qu'on
       tape dans le texte revient sur la surface.</li>
+      <li>Cliquer un contrôle place le curseur du texte sur sa balise ; déplacer le curseur dans le
+          texte sélectionne le contrôle (vue Partagé).</li>
+      <li>Net sur les écrans HiDPI ; un seul processus designer pour toute la solution.</li>
       <li>La mise en forme du fichier est préservée : seuls les attributs touchés changent.</li>
       <li>Toujours possible : <b>Ouvrir dans le designer HDev</b> en fenêtre séparée (clic droit, menu Outils).</li>
     </ul>

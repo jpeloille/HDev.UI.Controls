@@ -14,6 +14,7 @@ la fenêtre séparée de `hdev-designer`. Documentation complète : [`../HDev.UI
 - Réglages : *Settings › Tools › HDev Designer* (commande, arguments, thème, bandeau).
 - `HostCommand.kt` est pur (testé) ; `HDevDesignerLauncher.kt` gère la fenêtre séparée.
 - `embed/` : `DesignEditorProvider` (onglet *HDev Designer* + texte), `DesignEditor`,
+  `DesignerHostService` (un hôte par solution, une session par onglet),
   `DesignerConnection` (socket + processus), `SurfacePanel`, `PalettePanel`, `StructurePanel`,
   `PropertiesPanel`, `EmbedWire` (trames, diff de texte), `SvgPath` (pictogrammes).
 - `./gradlew runIde -PrunIdeProject=/chemin` ouvre un projet dans le Rider de bac à sable.

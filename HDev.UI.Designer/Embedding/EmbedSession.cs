@@ -25,9 +25,14 @@ namespace HDev.UI.Designer.Embedding;
 /// la surface est renvoyée en entier (message <c>text</c>) et Rider l'applique à son
 /// document ; ce que l'on tape dans Rider revient par le même message.
 ///
-/// Messages reçus : open, resize, mouse, key, text, select, set, tool, insert, drop,
+/// Messages reçus : open, resize, mouse, key, text, select, caret, set, tool, insert, drop,
 /// dropCancel, command, theme. Messages émis : catalog, state, text, propertyError,
 /// parseError, et les bandes d'image (<see cref="EmbedProtocol.Frame"/>).
+///
+/// Écrans HiDPI : Rider donne sa taille et ses coordonnées en points logiques, avec
+/// <c>pixelRatio</c> (pixels de l'écran par point) et <c>scale</c> (agrandissement du
+/// contenu, qui ajoute l'échelle de l'interface de Rider). L'image est rendue en pixels
+/// de l'écran, la vue agrandie d'autant : elle reste nette.
 /// </summary>
 public sealed class EmbedSession
 {
@@ -45,6 +50,12 @@ public sealed class EmbedSession
     private DateTime _renderUntil;
     private bool _statePending;
     private bool _applyingRemoteText;
+    private bool _selectingFromCaret;
+    private bool _disposed;
+    private bool _revealPending;
+    private readonly LayoutTransformControl _scaleHost;
+    private double _pixelRatio = 1;
+    private double _scale = 1;
 
     /// <summary>Envoie une bande d'image : largeur, hauteur totale, première ligne, nombre de lignes, pixels.</summary>
     public delegate void FrameSink(int width, int height, int firstRow, int rows, ReadOnlySpan<byte> pixels);
@@ -58,9 +69,15 @@ public sealed class EmbedSession
         _sendFrame = sendFrame;
         Resolver = resolver;
         Surface = new HDevDesignSurface(resolver);
-        _window.Content = Surface;
+        _scaleHost = new LayoutTransformControl { Child = Surface };
+        _window.Content = _scaleHost;
 
-        Surface.SelectionChanged += (_, _) => QueueState();
+        Surface.SelectionChanged += (_, _) =>
+        {
+            // Rider place son curseur sur la balise, sauf si la sélection vient justement du curseur ou de la frappe
+            if (!_selectingFromCaret && !_applyingRemoteText) _revealPending = true;
+            QueueState();
+        };
         Surface.ViewRebuilt += (_, _) => QueueState();
         Surface.ActiveToolChanged += (_, _) => QueueState();
         Surface.ZoomChanged += (_, _) => QueueState();
@@ -78,6 +95,27 @@ public sealed class EmbedSession
     public HDevDesignSurface Surface { get; }
     public DesignDocument? Document => Surface.Document;
 
+    /// <summary>Pixels de l'écran par point logique de Rider.</summary>
+    public double PixelRatio => _pixelRatio;
+
+    /// <summary>Agrandissement du contenu (pixels de l'image par pixel de la vue).</summary>
+    public double Scale => _scale;
+
+    /// <summary>Renvoie l'état et regarde l'image (le thème a changé dans un autre onglet).</summary>
+    public void Refresh()
+    {
+        QueueState();
+        Invalidate();
+    }
+
+    /// <summary>Fin de la session : plus d'image ni d'état.</summary>
+    public void Dispose()
+    {
+        _renderTimer.Stop();
+        if (Surface.Document != null) Surface.Document.Changed -= OnDocumentChanged;
+        _disposed = true;
+    }
+
     /// <summary>Demande de regarder l'image dans les prochaines millisecondes.</summary>
     public void Invalidate() => _renderUntil = DateTime.UtcNow + SettleTime;
 
@@ -91,11 +129,12 @@ public sealed class EmbedSession
         switch (type)
         {
             case "open": Open(message); break;
-            case "resize": Resize(Int(message, "width", 800), Int(message, "height", 600)); break;
+            case "resize": ReadScale(message); Resize(Double(message, "width", 800), Double(message, "height", 600)); break;
             case "mouse": Mouse(message); break;
             case "key": Key(message); break;
             case "text": RemoteText((string?)message["text"] ?? ""); break;
             case "select": Surface.SelectedElement = Find(message["path"]); break;
+            case "caret": SelectAtCaret(Int(message, "line", 1), Int(message, "column", 1)); break;
             case "set": SetProperty((string?)message["name"], (string?)message["value"]); break;
             case "tool": Surface.ActiveTool = Item((string?)message["item"]); break;
             case "insert": if (Item((string?)message["item"]) is { } toInsert) Insert(toInsert); break;
@@ -113,7 +152,8 @@ public sealed class EmbedSession
         if (path != null && FindProjectDirectory(path) is { } project)
             Resolver.AddProbeDirectory(Path.Combine(project, "bin"));
         if ((bool?)message["dark"] == true) HDevTheme.Variant = HDevThemeVariant.Dark;
-        Resize(Int(message, "width", 800), Int(message, "height", 600));
+        ReadScale(message);
+        Resize(Double(message, "width", 800), Double(message, "height", 600));
         var text = (string?)message["text"] ?? "";
         DesignDocument document;
         try
@@ -174,19 +214,28 @@ public sealed class EmbedSession
             ["line"] = ex.LineNumber,
         });
 
-    private void Resize(int width, int height)
+    private void ReadScale(JsonObject message)
     {
-        width = Math.Clamp(width, 50, 8000);
-        height = Math.Clamp(height, 50, 8000);
-        _window.Width = width;
-        _window.Height = height;
+        _pixelRatio = Math.Clamp(Double(message, "pixelRatio", _pixelRatio), 0.5, 4);
+        _scale = Math.Clamp(Double(message, "scale", _pixelRatio), 0.5, 6);
+        _scaleHost.LayoutTransform = Math.Abs(_scale - 1) < 0.001 ? null : new ScaleTransform(_scale, _scale);
+    }
+
+    /// <summary>Taille en points logiques de Rider ; la fenêtre, elle, est en pixels de l'écran.</summary>
+    private void Resize(double width, double height)
+    {
+        _window.Width = Math.Clamp(Math.Ceiling(width * _pixelRatio), 50, 8000);
+        _window.Height = Math.Clamp(Math.Ceiling(height * _pixelRatio), 50, 8000);
         _window.UpdateLayout();
         Invalidate();
     }
 
+    /// <summary>Point logique de Rider → pixel de la fenêtre.</summary>
+    private Point ToWindow(JsonObject m) => new(Double(m, "x") * _pixelRatio, Double(m, "y") * _pixelRatio);
+
     private void Mouse(JsonObject m)
     {
-        var point = new Point(Double(m, "x"), Double(m, "y"));
+        var point = ToWindow(m);
         var modifiers = Modifiers(m);
         var button = ((string?)m["button"]) switch
         {
@@ -282,7 +331,7 @@ public sealed class EmbedSession
     private void Drop(JsonObject m)
     {
         if (Item((string?)m["item"]) is not { } item) return;
-        var point = Surface.TranslatePoint(new Point(Double(m, "x"), Double(m, "y")), Surface.Overlay) ?? default;
+        var point = _window.TranslatePoint(ToWindow(m), Surface.Overlay) ?? default;
         if ((bool?)m["commit"] == true)
         {
             Surface.CommitExternalDrop(item, point);
@@ -345,7 +394,7 @@ public sealed class EmbedSession
         Dispatcher.UIThread.Post(() =>
         {
             _statePending = false;
-            SendState();
+            if (!_disposed) SendState();
         }, DispatcherPriority.Background);
     }
 
@@ -388,7 +437,22 @@ public sealed class EmbedSession
             state["geometry"] = $"X {Math.Round(r.X - origin.X)} · Y {Math.Round(r.Y - origin.Y)} · {Math.Round(r.Width)} × {Math.Round(r.Height)}";
         }
         state["properties"] = Properties(doc, selected);
+        if (_revealPending)
+        {
+            _revealPending = false;
+            if (XamlPositions.Locate(doc, selected) is { } at)
+                state["reveal"] = new JsonObject { ["line"] = at.Line, ["column"] = at.Column };
+        }
         return state;
+    }
+
+    /// <summary>Le curseur de l'éditeur de texte a bougé : la surface sélectionne l'élément où il se trouve.</summary>
+    private void SelectAtCaret(int line, int column)
+    {
+        if (Document is not { } doc || XamlPositions.ElementAt(doc, line, column) is not { } element) return;
+        _selectingFromCaret = true;
+        try { Surface.SelectedElement = element; }
+        finally { _selectingFromCaret = false; }
     }
 
     private JsonArray Properties(DesignDocument doc, XElement element)
@@ -516,9 +580,10 @@ public sealed class EmbedSession
 
     // ═══════════════════════════════════════════════════════════════
 
-    private static int Int(JsonObject m, string key, int fallback) => m[key] is { } n ? (int)Math.Round((double)n) : fallback;
+    private static int Int(JsonObject m, string key, int fallback) => (int)Math.Round(Double(m, key, fallback));
 
-    private static double Double(JsonObject m, string key) => m[key] is { } n ? (double)n : 0;
+    private static double Double(JsonObject m, string key, double fallback = 0)
+        => m[key] is JsonValue n && double.TryParse(n.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : fallback;
 
     private static string? FindProjectDirectory(string file)
     {

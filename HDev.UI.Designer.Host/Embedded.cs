@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using Avalonia;
-using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Threading;
 using HDev.UI.Designer.Embedding;
@@ -13,7 +12,8 @@ namespace HDev.UI.Designer.Host;
 /// <summary>
 /// Mode intégré à Rider : l'hôte se connecte à la socket ouverte par le plugin
 /// (127.0.0.1 seulement), dessine la surface hors écran et dialogue selon
-/// <see cref="EmbedProtocol"/>. Il s'arrête quand Rider ferme la socket.
+/// <see cref="EmbedProtocol"/>. Un seul hôte sert tous les onglets d'une solution
+/// (<see cref="EmbedHost"/>). Il s'arrête quand Rider ferme la socket.
 /// </summary>
 internal static class Embedded
 {
@@ -32,22 +32,20 @@ internal static class Embedded
         var writeLock = new object();
         var stop = new CancellationTokenSource();
 
-        var window = new Window { Width = 800, Height = 600 };
-        var session = new EmbedSession(window, new XamlTypeResolver(), ControlCatalog.CreateDefault(),
+        var host = new EmbedHost(new XamlTypeResolver(), ControlCatalog.CreateDefault(),
             json => Write(() => EmbedProtocol.WriteJson(stream, json)),
-            (w, h, first, rows, pixels) =>
+            (session, w, h, first, rows, pixels) =>
             {
                 var copy = pixels.ToArray();
-                Write(() => EmbedProtocol.WriteFrame(stream, w, h, first, rows, copy));
+                Write(() => EmbedProtocol.WriteFrame(stream, session, w, h, first, rows, copy));
             });
-        window.Show();
 
         var reader = new Thread(() =>
         {
             try
             {
                 while (EmbedProtocol.ReadJson(stream) is { } message)
-                    Dispatcher.UIThread.Post(() => Safe(() => session.Handle(message)));
+                    Dispatcher.UIThread.Post(() => Safe(() => host.Handle(message)));
             }
             catch (IOException) { }
             catch (ObjectDisposedException) { }

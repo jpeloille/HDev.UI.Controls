@@ -30,7 +30,7 @@ public class EmbedTests
         public Window Window = null!;
         public EmbedSession Session = null!;
 
-        public static Rig Open(string text = View)
+        public static Rig Open(string text = View, double pixelRatio = 1)
         {
             var rig = new Rig();
             rig.Window = new Window { Width = 900, Height = 600 };
@@ -38,7 +38,7 @@ public class EmbedTests
                 json => rig.Sent.Add((JsonObject)JsonNode.Parse(json.ToJsonString())!),
                 (w, h, first, rows, pixels) => rig.Frames.Add((w, h, first, rows, pixels.Length)));
             rig.Window.Show();
-            rig.Send(new JsonObject { ["type"] = "open", ["path"] = "/tmp/Vue.axaml", ["text"] = text, ["width"] = 900, ["height"] = 600 });
+            rig.Send(new JsonObject { ["type"] = "open", ["path"] = "/tmp/Vue.axaml", ["text"] = text, ["width"] = 900, ["height"] = 600, ["pixelRatio"] = pixelRatio });
             return rig;
         }
 
@@ -67,7 +67,8 @@ public class EmbedTests
             var element = Doc.FindByPath(path)!;
             var r = Session.Surface.RectOf(element)!.Value;
             var p = Session.Surface.Overlay.TranslatePoint(new Point(r.Center.X + dx, r.Center.Y + dy), Window)!.Value;
-            return new JsonObject { ["x"] = p.X, ["y"] = p.Y };
+            // Rider parle en points logiques
+            return new JsonObject { ["x"] = p.X / Session.PixelRatio, ["y"] = p.Y / Session.PixelRatio };
         }
     }
 
@@ -200,7 +201,7 @@ public class EmbedTests
     public void Frames_send_only_the_rows_that_changed()
     {
         var rig = Rig.Open();
-        Assert.True(rig.Session.RenderFrame());
+        rig.Session.RenderFrame(); // la minuterie a pu envoyer l'image entière avant
         var full = rig.Frames.Last();
         Assert.Equal((900, 600, 0, 600), (full.Width, full.Height, full.First, full.Rows));
         Assert.Equal(900 * 600 * 4, full.Bytes);
@@ -226,17 +227,128 @@ public class EmbedTests
     {
         using var stream = new MemoryStream();
         EmbedProtocol.WriteJson(stream, new JsonObject { ["type"] = "select", ["path"] = new JsonArray(1, 2) });
-        EmbedProtocol.WriteFrame(stream, 2, 1, 0, 1, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        EmbedProtocol.WriteFrame(stream, 7, 2, 1, 0, 1, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
         var bytes = stream.ToArray();
         Assert.Equal(EmbedProtocol.Json, bytes[0]);
         var jsonLength = BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(1));
         Assert.Equal(EmbedProtocol.Frame, bytes[5 + jsonLength]);
-        Assert.Equal(16 + 8, BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(6 + jsonLength)));
+        Assert.Equal(20 + 8, BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(6 + jsonLength)));
+        Assert.Equal(7, BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(10 + jsonLength)));
 
         stream.Position = 0;
         var back = EmbedProtocol.ReadJson(stream)!;
         Assert.Equal("[1,2]", back["path"]!.ToJsonString());
         Assert.Equal("ignored", (string?)EmbedProtocol.ReadJson(stream)!["type"]);
         Assert.Null(EmbedProtocol.ReadJson(stream));
+    }
+
+    [AvaloniaFact]
+    public void HiDPI_renders_in_screen_pixels_and_maps_the_mouse()
+    {
+        var rig = Rig.Open(pixelRatio: 2);
+        Assert.Equal(2, rig.Session.Scale);
+        rig.Session.RenderFrame();
+        var frame = rig.Frames.Last();
+        Assert.Equal((1800, 1200), (frame.Width, frame.Height));
+
+        // Un clic en points logiques tombe bien sur la case à cocher, agrandie deux fois
+        var at = rig.Point([0, 1]);
+        rig.Send(new JsonObject { ["type"] = "mouse", ["kind"] = "down", ["x"] = at["x"]!.GetValue<double>(), ["y"] = at["y"]!.GetValue<double>(), ["left"] = true });
+        rig.Send(new JsonObject { ["type"] = "mouse", ["kind"] = "up", ["x"] = at["x"]!.GetValue<double>(), ["y"] = at["y"]!.GetValue<double>() });
+        Assert.Equal("HDevCheckBox", (string?)rig.Last("state")["selectionType"]);
+
+        // L'échelle de l'interface de Rider s'ajoute : contenu ×3 dans une image ×2
+        rig.Send(new JsonObject { ["type"] = "resize", ["width"] = 500, ["height"] = 400, ["pixelRatio"] = 2, ["scale"] = 3 });
+        rig.Session.RenderFrame();
+        Assert.Equal((1000, 800), (rig.Frames.Last().Width, rig.Frames.Last().Height));
+        Assert.Equal(3, rig.Session.Scale);
+    }
+
+    [AvaloniaFact]
+    public void Selection_reveals_the_tag_and_the_caret_selects_back()
+    {
+        var rig = Rig.Open();
+        rig.Send(new JsonObject { ["type"] = "select", ["path"] = new JsonArray(0, 0) });
+        var reveal = rig.Last("state")["reveal"]!;
+        Assert.Equal((6, 9), ((int)reveal["line"]!, (int)reveal["column"]!));
+
+        // Curseur dans la balise de la case à cocher : sélectionnée, sans renvoyer le curseur ailleurs
+        rig.Send(new JsonObject { ["type"] = "caret", ["line"] = 7, ["column"] = 30 });
+        var state = rig.Last("state");
+        Assert.Equal("HDevCheckBox", (string?)state["selectionType"]);
+        Assert.Null(state["reveal"]);
+
+        // Curseur sur la ligne du StackPanel, avant sa balise : c'est encore la racine
+        rig.Send(new JsonObject { ["type"] = "caret", ["line"] = 5, ["column"] = 2 });
+        Assert.Equal("UserControl", (string?)rig.Last("state")["selectionType"]);
+        rig.Send(new JsonObject { ["type"] = "caret", ["line"] = 5, ["column"] = 5 });
+        Assert.Equal("StackPanel", (string?)rig.Last("state")["selectionType"]);
+
+        // Frappe dans Rider : la sélection suit, le curseur n'est pas déplacé
+        rig.Send(new JsonObject { ["type"] = "text", ["text"] = View.Replace("Label=\"Actif\"", "Label=\"Active\"") });
+        Assert.Null(rig.Last("state")["reveal"]);
+    }
+
+    [AvaloniaFact]
+    public void Caret_inside_a_property_element_selects_its_control()
+    {
+        const string grid =
+            "<UserControl xmlns=\"https://github.com/avaloniaui\">\n" +
+            "    <Grid>\n" +
+            "        <Grid.RowDefinitions>\n" +
+            "            <RowDefinition Height=\"Auto\"/>\n" +
+            "        </Grid.RowDefinitions>\n" +
+            "        <Button Content=\"OK\"/>\n" +
+            "    </Grid>\n" +
+            "</UserControl>\n";
+        var rig = Rig.Open(grid);
+        rig.Send(new JsonObject { ["type"] = "caret", ["line"] = 4, ["column"] = 20 });
+        Assert.Equal("Grid", (string?)rig.Last("state")["selectionType"]);
+        rig.Send(new JsonObject { ["type"] = "select", ["path"] = new JsonArray(0, 0) });
+        var reveal = rig.Last("state")["reveal"]!;
+        Assert.Equal((6, 9), ((int)reveal["line"]!, (int)reveal["column"]!));
+    }
+
+    [AvaloniaFact]
+    public void One_host_serves_several_tabs()
+    {
+        var sent = new List<JsonObject>();
+        var frames = new List<int>();
+        var host = new EmbedHost(new XamlTypeResolver(), ControlCatalog.CreateDefault(),
+            json => sent.Add((JsonObject)JsonNode.Parse(json.ToJsonString())!),
+            (session, _, _, _, _, _) => frames.Add(session));
+        void Send(JsonObject m) { host.Handle(m); Dispatcher.UIThread.RunJobs(); }
+
+        Send(new JsonObject { ["type"] = "open", ["session"] = 1, ["text"] = View, ["width"] = 400, ["height"] = 300 });
+        Send(new JsonObject { ["type"] = "open", ["session"] = 2, ["text"] = View.Replace("NameBox", "AutreBox"), ["width"] = 400, ["height"] = 300 });
+        Assert.Equal(2, host.SessionCount);
+        Assert.Contains(sent, m => (int?)m["session"] == 1 && (string?)m["type"] == "catalog");
+        Assert.Contains(sent, m => (int?)m["session"] == 2 && (string?)m["type"] == "state");
+
+        // Une modification dans l'onglet 2 ne touche que lui
+        Send(new JsonObject { ["type"] = "select", ["session"] = 2, ["path"] = new JsonArray(0, 0) });
+        sent.Clear();
+        Send(new JsonObject { ["type"] = "set", ["session"] = 2, ["name"] = "Placeholder", ["value"] = "Prénom" });
+        var text = sent.Single(m => (string?)m["type"] == "text");
+        Assert.Equal(2, (int)text["session"]!);
+        Assert.Contains("AutreBox", (string?)text["text"]);
+        Assert.Contains("NameBox", host.Session(1)!.Document!.Serialize());
+
+        host.Session(1)!.RenderFrame();
+        Assert.Equal(1, frames.Last());
+
+        // Le thème change pour tous : l'autre onglet renvoie son état
+        sent.Clear();
+        Send(new JsonObject { ["type"] = "theme", ["session"] = 1, ["dark"] = true });
+        Assert.Contains(sent, m => (int?)m["session"] == 2 && (string?)m["type"] == "state" && (bool?)m["dark"] == true);
+        Send(new JsonObject { ["type"] = "theme", ["session"] = 1, ["dark"] = false });
+
+        Send(new JsonObject { ["type"] = "close", ["session"] = 1 });
+        Assert.Equal(1, host.SessionCount);
+        Assert.Null(host.Session(1));
+        // Un message pour une session fermée est ignoré
+        Send(new JsonObject { ["type"] = "select", ["session"] = 1, ["path"] = new JsonArray(0) });
+        host.CloseAll();
+        Assert.Equal(0, host.SessionCount);
     }
 }

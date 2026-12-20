@@ -16,8 +16,8 @@ sealed interface HostMessage {
         val type: String get() = body.get("type")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
     }
 
-    /** Lignes [firstRow, firstRow + rows) d'une image [width] × [height], pixels ARGB prémultipliés. */
-    class Frame(val width: Int, val height: Int, val firstRow: Int, val rows: Int, val pixels: IntArray) : HostMessage
+    /** Lignes [firstRow, firstRow + rows) d'une image [width] × [height] de l'onglet [session], pixels ARGB prémultipliés. */
+    class Frame(val session: Int, val width: Int, val height: Int, val firstRow: Int, val rows: Int, val pixels: IntArray) : HostMessage
 }
 
 /**
@@ -27,6 +27,9 @@ sealed interface HostMessage {
 object EmbedWire {
     const val JSON: Int = 1
     const val FRAME: Int = 2
+
+    /** Session, largeur, hauteur, première ligne, nombre de lignes. */
+    const val FRAME_HEADER: Int = 20
     private const val MAX_MESSAGE = 256 * 1024 * 1024
 
     fun writeJson(out: DataOutputStream, message: JsonObject) {
@@ -56,16 +59,18 @@ object EmbedWire {
 
     /** BGRA prémultiplié lu en petit-boutiste = un entier 0xAARRGGBB, le format TYPE_INT_ARGB_PRE de Java2D. */
     fun decodeFrame(body: ByteArray): HostMessage.Frame {
-        val head = ByteBuffer.wrap(body, 0, 16).order(ByteOrder.BIG_ENDIAN)
+        require(body.size >= FRAME_HEADER) { "Bande d'image tronquée" }
+        val head = ByteBuffer.wrap(body, 0, FRAME_HEADER).order(ByteOrder.BIG_ENDIAN)
+        val session = head.int
         val width = head.int
         val height = head.int
         val first = head.int
         val rows = head.int
         require(width > 0 && height > 0 && rows >= 0 && first >= 0 && first + rows <= height) { "Bande d'image incohérente" }
-        require(body.size - 16 == width * rows * 4) { "Bande d'image tronquée" }
+        require(body.size - FRAME_HEADER == width * rows * 4) { "Bande d'image tronquée" }
         val pixels = IntArray(width * rows)
-        ByteBuffer.wrap(body, 16, body.size - 16).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(pixels)
-        return HostMessage.Frame(width, height, first, rows, pixels)
+        ByteBuffer.wrap(body, FRAME_HEADER, body.size - FRAME_HEADER).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(pixels)
+        return HostMessage.Frame(session, width, height, first, rows, pixels)
     }
 }
 
