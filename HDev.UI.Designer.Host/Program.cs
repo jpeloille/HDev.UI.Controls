@@ -14,7 +14,7 @@ namespace HDev.UI.Designer.Host;
 /// hdev-designer — hôte du designer de vues, lancé par le plugin Rider.
 ///
 ///   hdev-designer [vue.axaml] [--probe &lt;dossier&gt;]… [--dark]
-///   hdev-designer vue.axaml --screenshot apercu.png [--select 0/1] [--width 1400 --height 860]
+///   hdev-designer vue.axaml --screenshot apercu.png [--select 0/1] [--view design|partage|xaml] [--width 1400 --height 860]
 ///
 /// Dialogue avec l'IDE, une ligne par message :
 ///   sortie standard : « hdev-designer:ready », « hdev-designer:saved &lt;chemin&gt; »
@@ -60,13 +60,14 @@ public static class Program
 internal sealed class Options
 {
     public const string Usage =
-        "Usage : hdev-designer [vue.axaml] [--probe <dossier>]... [--dark] [--screenshot <png> [--select 0/1] [--width N --height N]]";
+        "Usage : hdev-designer [vue.axaml] [--probe <dossier>]... [--dark] [--screenshot <png> [--select 0/1] [--view design|partage|xaml] [--width N --height N]]";
 
     public string? File { get; private set; }
     public List<string> ProbeDirectories { get; } = new();
     public bool Dark { get; private set; }
     public string? Screenshot { get; private set; }
     public int[]? Select { get; private set; }
+    public HDev.UI.Designer.Shell.DesignerViewMode View { get; private set; }
     public int Width { get; private set; } = 1400;
     public int Height { get; private set; } = 860;
     public string? Error { get; private set; }
@@ -91,6 +92,15 @@ internal sealed class Options
                 case "--select":
                     o.Select = Next()?.Split('/', StringSplitOptions.RemoveEmptyEntries)
                         .Select(s => int.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+                    break;
+                case "--view":
+                    switch (Next())
+                    {
+                        case "design": o.View = HDev.UI.Designer.Shell.DesignerViewMode.Design; break;
+                        case "partage": o.View = HDev.UI.Designer.Shell.DesignerViewMode.Split; break;
+                        case "xaml": o.View = HDev.UI.Designer.Shell.DesignerViewMode.Xaml; break;
+                        default: o.Error = "--view attend design, partage ou xaml"; break;
+                    }
                     break;
                 case "--width":
                     o.Width = int.Parse(Next() ?? "1400", CultureInfo.InvariantCulture);
@@ -170,6 +180,7 @@ internal static class Screenshot
         Pump(window);
         if (options.Select != null && window.Designer.Document.FindByPath(options.Select) is { } element)
             window.Designer.Surface.SelectedElement = element;
+        window.Designer.ViewMode = options.View;
         Pump(window);
         using var frame = window.CaptureRenderedFrame()
             ?? throw new InvalidOperationException("Aucun rendu");

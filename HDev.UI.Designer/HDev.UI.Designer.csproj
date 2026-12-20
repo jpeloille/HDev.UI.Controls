@@ -4,7 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>HDev.UI.Designer</PackageId>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Description>Designer visuel de vues .axaml pour HDev.UI.Controls (boîte à outils, surface, inspecteur)</Description>
   </PropertyGroup>
 

@@ -30,6 +30,9 @@ public sealed class HDevDesignSurface : UserControl
     public const double ArtboardMargin = 32;
 
     private readonly ScrollViewer _scroll;
+    private readonly LayoutTransformControl _zoomHost;
+    private readonly DotGrid _dots;
+    private double _zoom = 1;
     private readonly Border _artboard;
     private readonly DesignOverlay _overlay;
     private readonly DesignMaterializer _materializer;
@@ -52,13 +55,19 @@ public sealed class HDevDesignSurface : UserControl
         var content = new Grid();
         content.Children.Add(_artboard);
         content.Children.Add(_overlay);
+        // Le zoom s'applique à la vue ET à la couche d'édition : les coordonnées de la souris
+        // restent dans le repère de la vue, rien d'autre n'a à connaître le facteur.
+        _zoomHost = new LayoutTransformControl { Child = content };
         _scroll = new ScrollViewer
         {
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            Content = content,
+            Content = _zoomHost,
+            Background = Brushes.Transparent,
         };
-        Content = _scroll;
+        _dots = new DotGrid();
+        Content = new Panel { Children = { _dots, _scroll } };
+        AddHandler(PointerWheelChangedEvent, OnWheel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         ApplyTheme();
         HDevTheme.VariantChanged += (_, _) => { ApplyTheme(); Rebuild(); };
     }
@@ -119,8 +128,79 @@ public sealed class HDevDesignSurface : UserControl
 
     private void ApplyTheme()
     {
-        _scroll.Background = new SolidColorBrush(HDevTheme.Background.PanelAlt);
         _artboard.Background = new SolidColorBrush(HDevTheme.Background.Window);
+        _dots.InvalidateVisual();
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // ZOOM
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>Paliers du zoom (Ctrl+molette, boutons − et +).</summary>
+    public static readonly double[] ZoomLevels = { 0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 2, 3, 4 };
+
+    /// <summary>Facteur d'affichage de la vue (1 = 100 %), borné à 25–400 %.</summary>
+    public double Zoom
+    {
+        get => _zoom;
+        set
+        {
+            var z = Math.Clamp(value, ZoomLevels[0], ZoomLevels[^1]);
+            if (Math.Abs(z - _zoom) < 0.001) return;
+            _zoom = z;
+            _zoomHost.LayoutTransform = Math.Abs(z - 1) < 0.001 ? null : new ScaleTransform(z, z);
+            ZoomChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public event EventHandler? ZoomChanged;
+
+    public void ZoomIn() => Zoom = ZoomLevels.FirstOrDefault(l => l > _zoom + 0.001, ZoomLevels[^1]);
+
+    public void ZoomOut() => Zoom = ZoomLevels.LastOrDefault(l => l < _zoom - 0.001, ZoomLevels[0]);
+
+    private void OnWheel(object? sender, PointerWheelEventArgs e)
+    {
+        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
+        if (e.Delta.Y > 0) ZoomIn(); else if (e.Delta.Y < 0) ZoomOut();
+        e.Handled = true;
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // DÉPÔT DEPUIS LA BOÎTE À OUTILS
+    // ═══════════════════════════════════════════════════════════════
+
+    /// <summary>Montre où tomberait <paramref name="item"/> lâché en <paramref name="point"/> (repère de la couche d'édition).</summary>
+    public void PreviewExternalDrop(ToolboxItem item, Point point)
+    {
+        var inside = new Rect(_overlay.Bounds.Size).Contains(point);
+        _overlay.SetExternalDrop(item, inside ? ComputeDrop(point, null) : null);
+    }
+
+    /// <summary>Pose <paramref name="item"/> en <paramref name="point"/> ; null si le point n'est sur aucun conteneur libre.</summary>
+    public XElement? CommitExternalDrop(ToolboxItem item, Point point)
+    {
+        _overlay.SetExternalDrop(null, null);
+        if (!new Rect(_overlay.Bounds.Size).Contains(point)) return null;
+        var target = ComputeDrop(point, null);
+        if (target == null) return null;
+        var element = Place(item, target);
+        _overlay.Focus();
+        return element;
+    }
+
+    public void ClearExternalDrop() => _overlay.SetExternalDrop(null, null);
+
+    /// <summary>Phrase qui décrit un point de dépôt : « StackPanel, position 3 », « Grid, ligne 1, colonne 2 »…</summary>
+    public string DescribeDrop(DropTarget drop)
+    {
+        var name = drop.Container.Name.LocalName;
+        if (drop.CanvasPosition is { } p)
+            return $"{name}, X {Format(p.X)} · Y {Format(p.Y)}";
+        if (drop.GridRow is { } row)
+            return $"{name}, ligne {row}, colonne {drop.GridColumn ?? 0}";
+        if (!drop.IndicatorIsLine) return $"dans {name}";
+        return $"{name}, position {drop.Index + 1}";
     }
 
     private void OnDocumentChanged(object? sender, EventArgs e)

@@ -43,6 +43,9 @@ internal sealed class DesignOverlay : Control
     private DropTarget? _drop;
     private XElement? _hover;
     private bool _livePreview;
+    private DropTarget? _armedDrop;
+    private ToolboxItem? _externalItem;
+    private DropTarget? _externalDrop;
 
     public DesignOverlay(HDevDesignSurface surface)
     {
@@ -112,6 +115,7 @@ internal sealed class DesignOverlay : Control
         {
             case Gesture.None:
                 UpdateHover();
+                UpdateArmedPreview();
                 return;
             case Gesture.PendingMove:
                 if (Distance(_current, _start) < DragThreshold) return;
@@ -172,10 +176,31 @@ internal sealed class DesignOverlay : Control
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
-        if (_hover == null) return;
+        if (_hover == null && _armedDrop == null) return;
         _hover = null;
+        _armedDrop = null;
         InvalidateVisual();
     }
+
+    /// <summary>Outil armé : le point de dépôt suit la souris avant même le clic.</summary>
+    private void UpdateArmedPreview()
+    {
+        var drop = _surface.ActiveTool != null ? _surface.ComputeDrop(_current, null) : null;
+        if (drop == _armedDrop) return;
+        _armedDrop = drop;
+        InvalidateVisual();
+    }
+
+    /// <summary>Tuile glissée depuis la boîte à outils : où elle tomberait (null : rien à montrer).</summary>
+    internal void SetExternalDrop(ToolboxItem? item, DropTarget? drop)
+    {
+        _externalItem = item;
+        _externalDrop = item != null ? drop : null;
+        InvalidateVisual();
+    }
+
+    /// <summary>Texte de l'étiquette de dépôt affichée en ce moment (null : aucune). Pour les tests.</summary>
+    internal string? DropLabel { get; private set; }
 
     /// <summary>Échap : abandonne le geste en cours et remet l'aperçu d'aplomb.</summary>
     public void CancelGesture()
@@ -308,8 +333,17 @@ internal sealed class DesignOverlay : Control
         if (_hover != null && _hover != _surface.SelectedElement && _gesture == Gesture.None && _surface.RectOf(_hover) is { } hr)
             context.DrawRectangle(null, new Pen(new SolidColorBrush(HDevTheme.WithOpacity(accent, 140)), 1), hr.Deflate(0.5));
 
-        if (_drop != null && (_gesture is Gesture.Moving or Gesture.Placing))
-            DrawDrop(context, _drop, accent);
+        DrawArtboardCaption(context, doc);
+
+        DropLabel = null;
+        if (_drop != null && _gesture == Gesture.Moving && _subject != null)
+            DrawDrop(context, _drop, accent, $"Déplacer « {_subject.Name.LocalName} »");
+        else if (_drop != null && _gesture == Gesture.Placing && _surface.ActiveTool is { } placing)
+            DrawDrop(context, _drop, accent, $"Déposer « {placing.DisplayName} »");
+        else if (_externalDrop != null && _externalItem != null)
+            DrawDrop(context, _externalDrop, accent, $"Déposer « {_externalItem.DisplayName} »");
+        else if (_armedDrop != null && _gesture == Gesture.None && _surface.ActiveTool is { } armed)
+            DrawDrop(context, _armedDrop, accent, $"Déposer « {armed.DisplayName} »");
 
         if (_gesture == Gesture.Placing && _drop?.CanvasPosition != null)
         {
@@ -337,18 +371,55 @@ internal sealed class DesignOverlay : Control
         }
     }
 
-    private void DrawDrop(DrawingContext context, DropTarget drop, Color accent)
+    private void DrawDrop(DrawingContext context, DropTarget drop, Color accent, string verb)
     {
+        var label = $"{verb} · {_surface.DescribeDrop(drop)}";
+        DropLabel = label;
         if (drop.IndicatorIsLine)
         {
-            context.FillRectangle(new SolidColorBrush(accent), drop.Indicator);
+            // Trait épais de 3 px, centré sur la position d'insertion
+            var line = drop.Indicator.Width <= drop.Indicator.Height
+                ? new Rect(drop.Indicator.Center.X - 1.5, drop.Indicator.Y, 3, drop.Indicator.Height)
+                : new Rect(drop.Indicator.X, drop.Indicator.Center.Y - 1.5, drop.Indicator.Width, 3);
+            context.DrawRectangle(new SolidColorBrush(accent), null, line, 1.5, 1.5);
             if (_surface.RectOf(drop.Container) is { } cr)
                 context.DrawRectangle(null, new Pen(new SolidColorBrush(HDevTheme.WithOpacity(accent, 120)), 1), cr.Deflate(0.5));
+            DrawDropLabel(context, line, label);
             return;
         }
         if (drop.CanvasPosition is not null && drop.Container == _subject?.Parent) return;
         context.DrawRectangle(new SolidColorBrush(HDevTheme.WithOpacity(accent, 28)),
             new Pen(new SolidColorBrush(accent), 1.5), drop.Indicator.Deflate(0.75));
+        DrawDropLabel(context, drop.Indicator, label);
+    }
+
+    /// <summary>L'étiquette sombre (claire en thème sombre) au-dessus du repère de dépôt, calée à droite.</summary>
+    private void DrawDropLabel(DrawingContext context, Rect anchor, string text)
+    {
+        var background = HDevTheme.Text.Primary;
+        var foreground = HDevTheme.Background.Panel;
+        var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface(HDevTheme.Typography.FontFamily), HDevTheme.Typography.FontSizeMicro, new SolidColorBrush(foreground));
+        var w = ft.Width + 12;
+        var h = ft.Height + 4;
+        var x = Math.Max(2, Math.Min(anchor.Right - w, Bounds.Width - w - 2));
+        var y = anchor.Top - h - 4 >= 0 ? anchor.Top - h - 4 : anchor.Bottom + 4;
+        var rect = new Rect(x, y, w, h);
+        context.DrawRectangle(new SolidColorBrush(background), null, rect, 4, 4);
+        context.DrawText(ft, new Point(rect.X + 6, rect.Y + 2));
+    }
+
+    /// <summary>Au-dessus de la vue : « UserControl · 640 × 420 ».</summary>
+    private void DrawArtboardCaption(DrawingContext context, DesignDocument doc)
+    {
+        if (_surface.SelectedElement == doc.Root || _surface.RectOf(doc.Root) is not { } r) return;
+        var text = $"{doc.Root.Name.LocalName} · {Math.Round(r.Width)} × {Math.Round(r.Height)}";
+        var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface(HDevTheme.Typography.FontFamily), HDevTheme.Typography.FontSizeMicro,
+            new SolidColorBrush(HDevTheme.Text.Secondary));
+        var y = r.Top - ft.Height - 6;
+        if (y < 0) return;
+        context.DrawText(ft, new Point(r.Left, y));
     }
 
     private string TagFor(XElement element, Rect rect)

@@ -10,15 +10,19 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using HDev.UI.Controls;
 using HDev.UI.Controls.Theme;
+using Avalonia.Threading;
 using HDev.UI.Designer.Inspector;
 using HDev.UI.Designer.Model;
+using HDev.UI.Designer.Shell;
 using HDev.UI.Designer.Surface;
+using HDev.UI.Designer.Toolbox;
 
 namespace HDev.UI.Designer;
 
 /// <summary>
-/// Le designer de vues complet, façon DevExpress : boîte à outils à gauche,
-/// surface au centre (ou le XAML), structure et propriétés à droite.
+/// Le designer de vues complet, façon DevExpress : boîte à outils en tuiles à gauche,
+/// au centre l'onglet du fichier, la surface (ou le XAML, ou les deux) et le fil
+/// d'Ariane de la sélection, à droite la structure et les propriétés.
 ///
 /// Utilisation :
 /// <code>
@@ -27,8 +31,9 @@ namespace HDev.UI.Designer;
 /// </code>
 /// Raccourcis : Ctrl+S enregistrer, Ctrl+Z / Ctrl+Y annuler / rétablir, Suppr,
 /// Ctrl+D dupliquer, flèches (Maj : ×10) pour décaler dans un Canvas, Échap.
-/// Boîte à outils : clic = outil armé (cliquer ou tracer sur la surface ;
-/// Maj garde l'outil), double-clic = insertion dans le conteneur sélectionné.
+/// Boîte à outils : glisser une tuile sur la surface la pose où elle tombe ; clic =
+/// outil armé (cliquer ou tracer sur la surface ; Maj garde l'outil) ; double-clic =
+/// insertion dans le conteneur sélectionné. Ctrl+molette : zoom.
 /// </summary>
 public sealed class HDevViewDesigner : UserControl
 {
@@ -36,14 +41,23 @@ public sealed class HDevViewDesigner : UserControl
     private readonly ControlCatalog _catalog;
     private readonly HDevDesignSurface _surface;
     private readonly HDevPropertyGrid _inspector = new();
-    private readonly HDevTreeView _toolbox = new();
+    private readonly HDevToolboxPanel _toolbox;
     private readonly HDevTreeView _outline = new();
     private readonly HDevToolbar _toolbar = new();
     private readonly HDevStatusBar _status = new();
+    private readonly DocumentBar _documentBar = new();
+    private readonly SelectionBreadcrumb _breadcrumb = new();
     private readonly TextBox _xamlEditor;
-    private readonly ContentControl _center = new();
+    private readonly Grid _work = new() { RowDefinitions = new RowDefinitions("*,0,0") };
+    private readonly GridSplitter _workSplitter = new() { ResizeDirection = GridResizeDirection.Rows, IsVisible = false };
+    private readonly DispatcherTimer _xamlTyping = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private readonly HDevStatusBarPanel _statusMain;
+    private readonly HDevStatusBarPanel _statusGeometry;
+    private readonly HDevStatusBarPanel _statusSnap;
     private readonly HDevStatusBarPanel _statusFile;
+    private DesignerViewMode _appliedMode = DesignerViewMode.Design;
+    private bool _settingEditorText;
+    private DateTime? _lastReload;
     private HDevToolbarButton _undoButton = null!;
     private HDevToolbarButton _redoButton = null!;
     private HDevToolbarButton _xamlToggle = null!;
@@ -67,25 +81,44 @@ public sealed class HDevViewDesigner : UserControl
             BorderThickness = new Thickness(0),
         };
 
+        _toolbox = new HDevToolboxPanel(catalog);
         _statusMain = _status.AddPanel("Prêt");
+        _statusGeometry = _status.AddPanel("");
         _statusFile = _status.AddPanel("", HDevStatusBarPanelAlignment.Right);
+        _statusSnap = _status.AddPanel("", HDevStatusBarPanelAlignment.Right);
 
         BuildToolbar();
         BuildToolbox();
 
-        _surface.SelectionChanged += (_, _) => { SyncOutlineSelection(); UpdateInspector(); UpdateStatus(); };
-        _surface.ViewRebuilt += (_, _) => { RebuildOutline(); UpdateInspector(); UpdateStatus(); };
+        _surface.SelectionChanged += (_, _) => { SyncOutlineSelection(); UpdateInspector(); UpdateBreadcrumb(); UpdateStatus(); };
+        _surface.ViewRebuilt += (_, _) => { RebuildOutline(); UpdateInspector(); UpdateBreadcrumb(); UpdateStatus(); };
         _surface.ActiveToolChanged += (_, _) =>
         {
-            if (_surface.ActiveTool == null && _toolbox.SelectedNode?.Tag is ToolboxItem) _toolbox.SelectedNode = null;
+            if (_surface.ActiveTool == null) _toolbox.Tiles.SelectedItem = null;
             UpdateStatus();
         };
+        _surface.ZoomChanged += (_, _) => _documentBar.Zoom = _surface.Zoom;
         _outline.SelectedNodeChanged += (_, _) =>
         {
             if (!_syncingOutline && _outline.SelectedNode?.Tag is XElement e) _surface.SelectedElement = e;
         };
+        _breadcrumb.ElementClicked += (_, element) => _surface.SelectedElement = element;
+        _documentBar.ModeChanged += (_, _) => ApplyViewMode();
+        _documentBar.ZoomInRequested += (_, _) => _surface.ZoomIn();
+        _documentBar.ZoomOutRequested += (_, _) => _surface.ZoomOut();
+        _documentBar.ZoomResetRequested += (_, _) => _surface.Zoom = 1;
+        _xamlEditor.TextChanged += (_, _) =>
+        {
+            if (_settingEditorText || _appliedMode != DesignerViewMode.Split) return;
+            _xamlTyping.Stop();
+            _xamlTyping.Start();
+        };
+        _xamlTyping.Tick += (_, _) =>
+        {
+            _xamlTyping.Stop();
+            CommitXamlEditor();
+        };
 
-        _center.Content = _surface;
         Content = BuildLayout();
         ApplyTheme();
         HDevTheme.VariantChanged += (_, _) => ApplyTheme();
@@ -126,6 +159,28 @@ public sealed class HDevViewDesigner : UserControl
 
     public bool IsDirty => Document.IsDirty;
 
+    /// <summary>Surface seule, surface et XAML, ou XAML seul.</summary>
+    public DesignerViewMode ViewMode
+    {
+        get => _appliedMode;
+        set => _documentBar.Mode = value;
+    }
+
+    /// <summary>La boîte à outils (recherche et tuiles).</summary>
+    public HDevToolboxPanel Toolbox => _toolbox;
+
+    /// <summary>Le fil d'Ariane de la sélection.</summary>
+    public SelectionBreadcrumb Breadcrumb => _breadcrumb;
+
+    /// <summary>L'inspecteur de propriétés.</summary>
+    public HDevPropertyGrid Inspector => _inspector;
+
+    /// <summary>La barre du document (onglet, zoom, mode d'affichage).</summary>
+    public DocumentBar DocumentBar => _documentBar;
+
+    /// <summary>L'éditeur XAML (visible en mode Partagé et XAML).</summary>
+    public TextBox XamlEditor => _xamlEditor;
+
     public void New()
     {
         FilePath = null;
@@ -144,7 +199,7 @@ public sealed class HDevViewDesigner : UserControl
         if (project != null) _resolver.AddProbeDirectory(Path.Combine(project, "bin"));
         Document = doc;
         Document.MarkSaved();
-        ShowDesign();
+        if (_appliedMode != DesignerViewMode.Design) SetEditorText(Document.Serialize());
     }
 
     /// <summary>Relit le fichier sur disque (modifié par l'éditeur de texte). Sans effet s'il n'a pas changé.</summary>
@@ -156,6 +211,7 @@ public sealed class HDevViewDesigner : UserControl
         try
         {
             Document.Reload(text);
+            _lastReload = DateTime.Now;
             SetStatus("Fichier rechargé depuis le disque");
             return true;
         }
@@ -241,11 +297,11 @@ public sealed class HDevViewDesigner : UserControl
         _xamlToggle = _toolbar.AddToggle(null, "XAML");
         _xamlToggle.VectorIcon = HDevIcon.Pencil;
         _xamlToggle.Tooltip = "Basculer entre la surface et le code XAML";
-        _xamlToggle.Click += (_, _) => { if (_xamlToggle.IsChecked) ShowXaml(); else ShowDesign(); };
+        _xamlToggle.Click += (_, _) => ViewMode = _xamlToggle.IsChecked ? DesignerViewMode.Xaml : DesignerViewMode.Design;
         var snap = _toolbar.AddToggle(null, "Aimanter", isChecked: true);
         snap.VectorIcon = HDevIcon.Pin;
         snap.Tooltip = "Aimanter les positions et tailles sur une grille de 4 px (Canvas)";
-        snap.Click += (_, _) => _surface.SnapSize = snap.IsChecked ? 4 : 0;
+        snap.Click += (_, _) => { _surface.SnapSize = snap.IsChecked ? 4 : 0; UpdateStatus(); };
         var dark = _toolbar.AddToggle(null, "Sombre", HDevTheme.IsDark);
         dark.VectorIcon = HDevIcon.Settings;
         dark.Tooltip = "Prévisualiser la vue en thème sombre";
@@ -262,19 +318,17 @@ public sealed class HDevViewDesigner : UserControl
 
     private void BuildToolbox()
     {
-        foreach (var group in _catalog.ByCategory())
+        var tiles = _toolbox.Tiles;
+        tiles.SelectedItemChanged += (_, _) => _surface.ActiveTool = tiles.SelectedItem;
+        tiles.ItemActivated += (_, item) => InsertIntoSelection(item);
+        tiles.DragMoved += (_, e) => _surface.PreviewExternalDrop(e.Item, e.Pointer.GetPosition(_surface.Overlay));
+        tiles.DragEnded += (_, e) =>
         {
-            var category = new HDevTreeNode(group.Key) { IsExpanded = true };
-            foreach (var item in group)
-                category.Children.Add(new HDevTreeNode(item.DisplayName) { Tag = item });
-            _toolbox.Nodes.Add(category);
-        }
-        _toolbox.SelectedNodeChanged += (_, _) =>
-            _surface.ActiveTool = _toolbox.SelectedNode?.Tag as ToolboxItem;
-        _toolbox.NodeDoubleClicked += (_, node) =>
-        {
-            if (node.Tag is ToolboxItem item) InsertIntoSelection(item);
+            var placed = _surface.CommitExternalDrop(e.Item, e.Pointer.GetPosition(_surface.Overlay));
+            tiles.SelectedItem = null;
+            if (placed == null) SetStatus($"« {e.Item.DisplayName} » : lâchez-le sur un conteneur de la vue");
         };
+        tiles.DragCancelled += (_, _) => { _surface.ClearExternalDrop(); tiles.SelectedItem = null; };
     }
 
     /// <summary>Insère <paramref name="item"/> dans le conteneur sélectionné (ou celui qui contient la sélection).</summary>
@@ -306,7 +360,7 @@ public sealed class HDevViewDesigner : UserControl
 
     private Control BuildLayout()
     {
-        var toolboxPane = Pane("Boîte à outils", new ScrollViewer { Content = _toolbox });
+        var toolboxPane = _toolbox;
         var outlinePane = Pane("Structure", new ScrollViewer { Content = _outline });
 
         var right = new Grid { RowDefinitions = new RowDefinitions("2*,4,3*") };
@@ -318,17 +372,32 @@ public sealed class HDevViewDesigner : UserControl
         right.Children.Add(rightSplitter);
         right.Children.Add(_inspector);
 
-        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("220,4,*,4,320") };
+        // Centre : onglet du fichier, surface et/ou XAML, fil d'Ariane
+        Grid.SetRow(_surface, 0);
+        Grid.SetRow(_workSplitter, 1);
+        Grid.SetRow(_xamlEditor, 2);
+        _xamlEditor.IsVisible = false;
+        _work.Children.Add(_surface);
+        _work.Children.Add(_workSplitter);
+        _work.Children.Add(_xamlEditor);
+        var center = new DockPanel();
+        DockPanel.SetDock(_documentBar, Dock.Top);
+        DockPanel.SetDock(_breadcrumb, Dock.Bottom);
+        center.Children.Add(_documentBar);
+        center.Children.Add(_breadcrumb);
+        center.Children.Add(_work);
+
+        var body = new Grid { ColumnDefinitions = new ColumnDefinitions("248,4,*,4,340") };
         var s1 = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
         var s2 = new GridSplitter { ResizeDirection = GridResizeDirection.Columns };
         Grid.SetColumn(toolboxPane, 0);
         Grid.SetColumn(s1, 1);
-        Grid.SetColumn(_center, 2);
+        Grid.SetColumn(center, 2);
         Grid.SetColumn(s2, 3);
         Grid.SetColumn(right, 4);
         body.Children.Add(toolboxPane);
         body.Children.Add(s1);
-        body.Children.Add(_center);
+        body.Children.Add(center);
         body.Children.Add(s2);
         body.Children.Add(right);
 
@@ -347,10 +416,11 @@ public sealed class HDevViewDesigner : UserControl
     {
         var header = new TextBlock
         {
-            Text = title,
-            FontSize = HDevTheme.Typography.FontSizeCaption,
-            FontWeight = FontWeight.SemiBold,
-            Margin = new Thickness(10, 8, 10, 6),
+            Text = title.ToUpperInvariant(),
+            FontSize = HDevTheme.Typography.FontSizeMicro,
+            FontWeight = FontWeight.Bold,
+            LetterSpacing = 0.6,
+            Margin = new Thickness(12, 12, 12, 6),
         };
         var dock = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
@@ -380,8 +450,14 @@ public sealed class HDevViewDesigner : UserControl
     private void OnDocumentChanged(object? sender, EventArgs e)
     {
         UpdateCommands();
+        // Mode Partagé : le XAML suit la surface, sauf pendant qu'on le tape
+        if (_appliedMode == DesignerViewMode.Split && !_xamlEditor.IsKeyboardFocusWithin)
+            SetEditorText(Document.Serialize());
+        UpdateStatus();
         DocumentChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    private void UpdateBreadcrumb() => _breadcrumb.Show(_surface.SelectedElement);
 
     private void UpdateInspector() => _inspector.Show(Document, _surface.SelectedElement, _surface.View);
 
@@ -474,39 +550,78 @@ public sealed class HDevViewDesigner : UserControl
         else if (diagnostics.Count > 0)
             main = $"{diagnostics.Count} avertissement(s) : {diagnostics[0].Message}";
         else if (_surface.SelectedElement is { } sel)
-            main = $"Sélection : {sel.Name.LocalName}";
+            main = sel.Attribute(XName.Get("Name", XamlTypeResolver.XamlNs))?.Value is { } selName
+                ? $"Sélection : {sel.Name.LocalName} · {selName}"
+                : $"Sélection : {sel.Name.LocalName}";
         else
             main = "Prêt";
         _statusMain.Text = main;
-        _statusFile.Text = (FilePath != null ? Path.GetFileName(FilePath) : "Nouvelle vue") + (Document.IsDirty ? " — modifié" : "");
+        _statusGeometry.Text = GeometryText() ?? "";
+        _statusSnap.Text = _surface.SnapSize > 0 ? $"Aimanter : {_surface.SnapSize:0} px" : "Aimantation désactivée";
+        var state = Document.IsDirty ? "Modifié" : FilePath != null ? "Enregistré" : "Nouvelle vue";
+        if (_lastReload is { } reload) state += $" · rechargé à {reload:HH:mm:ss}";
+        _statusFile.Text = state;
         _status.InvalidateVisual();
+        var fileName = FilePath != null ? Path.GetFileName(FilePath) : "Nouvelle vue";
+        _documentBar.FileName = fileName;
+        _documentBar.IsDirty = Document.IsDirty;
+    }
+
+    /// <summary>« X 16 · Y 52 · 566 × 32 » : la sélection, dans le repère de la vue.</summary>
+    private string? GeometryText()
+    {
+        if (_surface.SelectedElement is not { } sel || _surface.RectOf(sel) is not { } r) return null;
+        var origin = _surface.RectOf(Document.Root)?.TopLeft ?? default;
+        return $"X {Math.Round(r.X - origin.X)} · Y {Math.Round(r.Y - origin.Y)} · {Math.Round(r.Width)} × {Math.Round(r.Height)}";
     }
 
     // ═══════════════════════════════════════════════════════════════
     // VUE XAML
     // ═══════════════════════════════════════════════════════════════
 
-    private void ShowXaml()
+    private void ApplyViewMode()
     {
-        _xamlAtSwitch = Document.Serialize();
-        _xamlEditor.Text = _xamlAtSwitch;
-        _center.Content = _xamlEditor;
-        _xamlToggle.IsChecked = true;
+        var mode = _documentBar.Mode;
+        if (mode == _appliedMode) return;
+        // On quitte le XAML : ce qui a été tapé doit être valide, sinon on y reste
+        if (_appliedMode != DesignerViewMode.Design && !CommitXamlEditor())
+        {
+            _documentBar.Mode = _appliedMode;
+            return;
+        }
+        _appliedMode = mode;
+        if (mode != DesignerViewMode.Design) SetEditorText(Document.Serialize());
+
+        var rows = _work.RowDefinitions;
+        rows[0].Height = mode == DesignerViewMode.Xaml ? new GridLength(0) : GridLength.Star;
+        rows[1].Height = mode == DesignerViewMode.Split ? new GridLength(4) : new GridLength(0);
+        rows[2].Height = mode == DesignerViewMode.Design ? new GridLength(0) : GridLength.Star;
+        _surface.IsVisible = mode != DesignerViewMode.Xaml;
+        _workSplitter.IsVisible = mode == DesignerViewMode.Split;
+        _xamlEditor.IsVisible = mode != DesignerViewMode.Design;
+        _breadcrumb.IsVisible = mode != DesignerViewMode.Xaml;
+        _xamlToggle.IsChecked = mode == DesignerViewMode.Xaml;
         _toolbar.InvalidateVisual();
     }
 
-    private void ShowDesign()
+    private void SetEditorText(string text)
     {
-        if (!CommitXamlEditor()) return;
-        _center.Content = _surface;
-        _xamlToggle.IsChecked = false;
-        _toolbar.InvalidateVisual();
+        _settingEditorText = true;
+        try
+        {
+            _xamlAtSwitch = text;
+            _xamlEditor.Text = text;
+        }
+        finally
+        {
+            _settingEditorText = false;
+        }
     }
 
     /// <summary>Reporte dans le document le XAML tapé à la main. Faux (et on reste en vue XAML) s'il est invalide.</summary>
     private bool CommitXamlEditor()
     {
-        if (_center.Content != _xamlEditor) return true;
+        if (_appliedMode == DesignerViewMode.Design) return true;
         var text = _xamlEditor.Text ?? "";
         if (text == _xamlAtSwitch) return true;
         try
@@ -518,7 +633,6 @@ public sealed class HDevViewDesigner : UserControl
         catch (XmlException ex)
         {
             SetStatus($"XAML invalide (ligne {ex.LineNumber}) : {ex.Message}");
-            _xamlToggle.IsChecked = true;
             return false;
         }
     }

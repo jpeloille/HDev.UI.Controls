@@ -27,7 +27,8 @@ public sealed class HDevPropertyGrid : UserControl
     private readonly StackPanel _rows = new() { Spacing = 2, Margin = new Thickness(8, 4, 8, 12) };
     private readonly TextBlock _header = new();
     private readonly TextBlock _subHeader = new();
-    private readonly HDevTextBox _filter = new() { Placeholder = "Filtrer les propriétés", Margin = new Thickness(8, 0, 8, 6) };
+    private readonly HDevTextBox _filter = new() { Placeholder = "Filtrer les propriétés" };
+    private readonly HDevChip _onlySet = new() { Text = "Définies", IsCheckable = true, Margin = new Thickness(6, 0, 0, 0) };
     private readonly List<PropertyRow> _propertyRows = new();
     private DesignDocument? _document;
     private XElement? _element;
@@ -44,9 +45,16 @@ public sealed class HDevPropertyGrid : UserControl
         _subHeader.Margin = new Thickness(10, 0, 10, 8);
         _subHeader.TextTrimming = TextTrimming.CharacterEllipsis;
         _filter.TextChanged += (_, _) => ApplyFilter();
+        _onlySet.CheckedChanged += (_, _) => ApplyFilter();
+        ToolTip.SetTip(_onlySet, "N'afficher que les propriétés écrites dans le fichier");
+
+        var filterRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(8, 0, 8, 6) };
+        Grid.SetColumn(_onlySet, 1);
+        filterRow.Children.Add(_filter);
+        filterRow.Children.Add(_onlySet);
 
         var layout = new DockPanel();
-        var top = new StackPanel { Children = { _header, _subHeader, _filter } };
+        var top = new StackPanel { Children = { _header, _subHeader, filterRow } };
         DockPanel.SetDock(top, Dock.Top);
         layout.Children.Add(top);
         layout.Children.Add(new ScrollViewer
@@ -152,13 +160,26 @@ public sealed class HDevPropertyGrid : UserControl
     private void Refresh()
     {
         foreach (var row in _propertyRows) row.Refresh();
+        if (_onlySet.IsChecked) ApplyFilter();
     }
+
+    /// <summary>N'afficher que les propriétés écrites dans le fichier.</summary>
+    public bool ShowOnlySet
+    {
+        get => _onlySet.IsChecked;
+        set { _onlySet.IsChecked = value; ApplyFilter(); }
+    }
+
+    /// <summary>Noms des lignes visibles (tests).</summary>
+    internal IEnumerable<string> VisibleRows => _propertyRows.Where(r => r.Root.IsVisible).Select(r => r.XamlName);
 
     private void ApplyFilter()
     {
         var f = _filter.Text?.Trim() ?? "";
+        var onlySet = _onlySet.IsChecked;
         foreach (var row in _propertyRows)
-            row.Root.IsVisible = f.Length == 0 || row.XamlName.Contains(f, StringComparison.OrdinalIgnoreCase);
+            row.Root.IsVisible = (f.Length == 0 || row.XamlName.Contains(f, StringComparison.OrdinalIgnoreCase))
+                                 && (!onlySet || row.IsSet);
         // Une rubrique sans ligne visible disparaît
         Control? header = null;
         var anyVisible = false;
@@ -270,6 +291,9 @@ public sealed class HDevPropertyGrid : UserControl
         }
 
         public string XamlName { get; }
+
+        /// <summary>La propriété est écrite dans le fichier.</summary>
+        public bool IsSet => FileValue != null;
         public string? Category { get; set; }
         public Control Root { get; }
 

@@ -1,10 +1,16 @@
 # HDev Designer — designer visuel de vues
 
 Concevoir une vue Avalonia (`.axaml`) à la souris, avec les contrôles HDev, comme dans les
-designers DevExpress : **boîte à outils** à gauche, **surface** au centre, **structure** et
-**inspecteur de propriétés** à droite. Ouvert depuis Rider par le plugin `rider-plugin/`.
+designers DevExpress : **boîte à outils** en tuiles à gauche, **surface** au centre (avec
+l'onglet du fichier, le zoom, le XAML à côté si on veut, et le fil d'Ariane de la sélection),
+**structure** et **inspecteur de propriétés** à droite. Ouvert depuis Rider par le plugin
+`rider-plugin/`.
 
 ![Designer](../docs/designer/designer-clair.png)
+
+| Thème sombre | Mode *Partagé* (surface et XAML synchronisés) |
+|---|---|
+| ![Sombre](../docs/designer/designer-sombre.png) | ![Partagé](../docs/designer/designer-partage.png) |
 
 ## Installer
 
@@ -22,7 +28,7 @@ designers DevExpress : **boîte à outils** à gauche, **surface** au centre, **
    ```
 
    puis *Settings › Plugins › ⚙ › Install Plugin from Disk…* →
-   `rider-plugin/build/distributions/hdev-designer-rider-0.1.1.zip`.
+   `rider-plugin/build/distributions/hdev-designer-rider-0.2.0.zip`.
 
    Si `hdev-designer` n'est pas dans le PATH (ni dans `~/.dotnet/tools`), indiquer la commande
    dans *Settings › Tools › HDev Designer* : un exécutable, ou le chemin de `hdev-designer.dll`
@@ -38,18 +44,23 @@ Projet), ou menu *Tools* → *Ouvrir dans le designer HDev* (sans raccourci par 
 | Clic sur un contrôle | Sélection (aussi par l'arbre *Structure*) |
 | Glisser | Déplacer : dans un Canvas, au pixel (aimanté 4 px) ; dans un StackPanel/WrapPanel/DockPanel, réordonner ; dans une Grid, choisir la cellule ; vers un autre conteneur, re-parenter |
 | Poignées | Redimensionner (Width/Height, et Canvas.Left/Top par les bords gauche/haut) |
-| Clic sur un outil, puis clic ou tracé sur la surface | Poser le contrôle (tracé = taille, dans un Canvas) ; Maj garde l'outil |
-| Double-clic sur un outil | Insérer dans le conteneur sélectionné |
+| Glisser une tuile de la boîte à outils sur la surface | Poser le contrôle où il tombe ; une étiquette dit où (« StackPanel, position 3 », « Grid, ligne 1, colonne 0 ») |
+| Clic sur une tuile, puis clic ou tracé sur la surface | Poser le contrôle (tracé = taille, dans un Canvas) ; le point de dépôt suit la souris ; Maj garde l'outil |
+| Double-clic sur une tuile | Insérer dans le conteneur sélectionné |
+| Recherche de la boîte à outils | Filtrer par nom affiché ou par type (`HDevSpin`) ; clic sur une rubrique : la replier |
+| Fil d'Ariane sous la surface | Cliquer un maillon sélectionne ce conteneur |
+| Ctrl+molette · − / % / + | Zoom de 25 à 400 % (clic sur le pourcentage : 100 %) |
 | Suppr · Ctrl+D · flèches (Maj ×10) · Échap | Supprimer · dupliquer · décaler dans un Canvas · remonter au parent / lâcher l'outil |
 | Ctrl+Z · Ctrl+Y · Ctrl+S | Annuler · rétablir · enregistrer (Rider recharge le fichier) |
-| Bouton *XAML* | Voir et modifier le XAML ; il est réappliqué en revenant à la surface |
+| *Design* · *Partagé* · *XAML* | Surface seule ; surface et XAML l'un sous l'autre (le XAML suit la surface, et ce qu'on y tape est appliqué après 0,6 s de pause s'il est valide) ; XAML seul. On ne quitte pas le XAML tant qu'il est invalide |
 | Bouton *Sombre* | Prévisualiser la vue en thème sombre |
 
 L'inspecteur range les propriétés par rubrique (*Propriétés* du contrôle, *Disposition*,
 *Apparence*, *Comportement*) et propose les propriétés attachées du parent (`Grid.Row`,
 `Canvas.Left`, `DockPanel.Dock`). Une propriété posée est en gras avec un **×** pour la retirer ;
 une propriété non posée montre sa valeur effective en filigrane ; une saisie invalide passe le
-champ en erreur et n'écrit rien.
+champ en erreur et n'écrit rien. La pastille *Définies* ne garde que les propriétés écrites
+dans le fichier.
 
 Les modifications faites dans Rider pendant que le designer est ouvert sont reprises
 automatiquement (si le designer n'a rien de non enregistré).
@@ -101,15 +112,16 @@ hdev-designer Vue.axaml --screenshot apercu.png [--select 0/1] [--dark] [--width
 
 ## Tests
 
-`dotnet test HDev.UI.Designer.Tests` (60 tests : préservation du fichier, structure,
+`dotnet test HDev.UI.Designer.Tests` (73 tests : préservation du fichier, structure,
 annulation, catalogues, valeurs, et interactions réelles à la souris et au clavier sur
 Avalonia.Headless) ; `cd rider-plugin && ./gradlew test` (construction de la commande,
 protocole).
 
-## Limites connues (v0.1)
+Captures de cette page : `hdev-designer vue.axaml --screenshot x.png --select 0/1/0/0
+[--dark] [--view design|partage|xaml] --width 1440 --height 900`.
 
-- Pas de glisser-déposer *depuis* la boîte à outils : on arme l'outil puis on clique ou trace
-  (comme la boîte à outils WinForms), ou on double-clique.
+## Limites connues (v0.2)
+
 - Pas de multi-sélection ni de copier/coller entre vues.
 - L'édition des collections internes (onglets d'un `HDevTabControl`, items d'un
   `HDevComboBox`, colonnes) passe encore par le XAML.
