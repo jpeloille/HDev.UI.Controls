@@ -16,5 +16,5 @@ la fenêtre séparée de `hdev-designer`. Documentation complète : [`../HDev.UI
 - `embed/` : `DesignEditorProvider` (onglet *HDev Designer* + texte), `DesignEditor`,
   `DesignerHostService` (un hôte par solution, une session par onglet),
   `DesignerConnection` (socket + processus), `SurfacePanel`, `PalettePanel`, `StructurePanel`,
-  `PropertiesPanel`, `CollectionEditorDialog` (collections), `GlyphIcon` (icônes d'alignement), `EmbedWire` (trames, diff de texte), `SvgPath` (pictogrammes).
+  `PropertiesPanel` (dont le sélecteur de liaison), `CollectionEditorDialog` (collections), `GlyphIcon` (icônes d'alignement, maillon de liaison), `EmbedWire` (trames, diff de texte), `SvgPath` (pictogrammes).
 - `./gradlew runIde -PrunIdeProject=/chemin` ouvre un projet dans le Rider de bac à sable.

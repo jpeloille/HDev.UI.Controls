@@ -335,7 +335,11 @@ public class EmbedTests
         Assert.Contains("NameBox", host.Session(1)!.Document!.Serialize());
 
         host.Session(1)!.RenderFrame();
-        Assert.Equal(1, frames.Last());
+        host.Session(2)!.RenderFrame();
+        // Chaque image porte le numéro de son onglet (une image identique à la précédente n'est pas renvoyée)
+        Assert.Contains(1, frames);
+        Assert.Contains(2, frames);
+        Assert.All(frames, f => Assert.InRange(f, 1, 2));
 
         // Le thème change pour tous : l'autre onglet renvoie son état
         sent.Clear();

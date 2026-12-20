@@ -95,6 +95,25 @@ public sealed class HDevDesignSurface : UserControl
 
     public XamlTypeResolver Resolver { get; }
 
+    /// <summary>Données de conception : liaisons évaluées sur un exemplaire rempli du ViewModel.</summary>
+    public bool UseDesignData
+    {
+        get => _materializer.UseDesignData;
+        set
+        {
+            if (_materializer.UseDesignData == value) return;
+            _materializer.UseDesignData = value;
+            Rebuild();
+        }
+    }
+
+    /// <summary>Reconstruit l'exemplaire du ViewModel (projet recompilé).</summary>
+    public void ResetDesignData()
+    {
+        _materializer.ResetDesignData();
+        Rebuild();
+    }
+
     /// <summary>Pas de la grille d'aimantation dans un Canvas (0 = désactivée).</summary>
     public double SnapSize { get; set; } = 4;
 

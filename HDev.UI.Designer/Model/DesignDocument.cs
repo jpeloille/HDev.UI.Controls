@@ -423,6 +423,32 @@ public sealed class DesignDocument
             else element.Value = text;
         });
 
+    /// <summary>
+    /// Déclare le ViewModel de la vue, à la manière Avalonia : <c>x:DataType="vm:X"</c> sur la
+    /// racine (liaisons compilées) et <c>&lt;Design.DataContext&gt;&lt;vm:X/&gt;&lt;/Design.DataContext&gt;</c>
+    /// pour les données de conception. Null retire les deux.
+    /// </summary>
+    public void SetViewModel(XName? viewModel)
+    {
+        Edit(() =>
+        {
+            foreach (var old in Root.Elements().Where(e => e.Name.LocalName == "Design.DataContext").ToList()) Detach(old);
+            var dataType = XName.Get("DataType", XamlTypeResolver.XamlNs);
+            if (viewModel == null)
+            {
+                Root.SetAttributeValue(dataType, null);
+                return;
+            }
+            EnsureNamespace(viewModel);
+            EnsureNamespace(XName.Get("x", XamlTypeResolver.XamlNs));
+            var prefix = Root.GetPrefixOfNamespace(viewModel.Namespace);
+            Root.SetAttributeValue(dataType, prefix == null ? viewModel.LocalName : prefix + ":" + viewModel.LocalName);
+            var holder = new XElement(XName.Get("Design.DataContext", XamlTypeResolver.AvaloniaNs));
+            InsertAmong(Root, holder, Root.Elements().ToList(), 0);
+            InsertAmong(holder, new XElement(viewModel), Array.Empty<XElement>(), 0);
+        });
+    }
+
     /// <summary>Insère <paramref name="element"/> avant le <paramref name="index"/>-ième de <paramref name="siblings"/>, indenté.</summary>
     private static void InsertAmong(XElement parent, XElement element, IReadOnlyList<XElement> siblings, int index)
     {

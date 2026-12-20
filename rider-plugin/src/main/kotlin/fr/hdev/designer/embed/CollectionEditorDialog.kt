@@ -126,6 +126,7 @@ class CollectionEditorDialog(
                 addProperty("selectionFullType", "Élément ${active.get("index").asInt + 1} de $collection")
                 add("selection", com.google.gson.JsonPrimitive("$collection#${active.get("index").asInt}"))
                 add("properties", active.getAsJsonArray("properties"))
+                state.get("bindingSource")?.let { add("bindingSource", it) }
             })
         } else {
             properties.update(JsonObject())

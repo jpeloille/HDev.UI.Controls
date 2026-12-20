@@ -25,6 +25,10 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.ListSeparator
+import com.intellij.openapi.ui.popup.PopupStep
+import com.intellij.openapi.ui.popup.util.BaseListPopupStep
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.JBColor
@@ -112,6 +116,7 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
             send(JsonObject().apply { addProperty("type", "editText"); addProperty("x", x); addProperty("y", y) })
         }
         properties.onEditCollection = ::openCollection
+        properties.onChooseViewModel = { anchor -> chooseViewModel(anchor) }
         surface.onResize = { w, h ->
             if (connected) send(JsonObject().apply {
                 addProperty("type", "resize"); addProperty("width", w); addProperty("height", h)
@@ -335,6 +340,15 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
         }
         state.str("geometry")?.let { parts += it }
         state.getAsJsonArray("diagnostics")?.takeIf { !it.isEmpty }?.let { parts += "${it.size()} avertissement(s) : ${it[0].asString}" }
+        state.getAsJsonObject("designData")?.let { data ->
+            val type = data.str("type")
+            when {
+                type == null -> {}
+                data.get("enabled")?.asBoolean == false -> parts += "Données de conception désactivées"
+                data.str("error") != null -> parts += "Données : $type impossible à créer (${data.str("error")})"
+                else -> parts += "Données : $type · " + (data.get("bindings")?.asInt ?: 0).let { if (it <= 1) "$it liaison" else "$it liaisons" }
+            }
+        }
         parts += if (state.get("snap")?.asBoolean != false) "Aimanter : 4 px" else "Aimantation désactivée"
         parts += "Zoom " + Math.round((state.get("zoom")?.asDouble ?: 1.0) * 100) + " %"
         status.text = parts.joinToString("   ·   ")
@@ -373,6 +387,8 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
             override fun getActionUpdateThread() = ActionUpdateThread.EDT
         })
         addSeparator()
+        add(dataGroup())
+        addSeparator()
         add(simple("Ouvrir dans une fenêtre", "Ouvrir ce fichier dans le designer en fenêtre séparée", AllIcons.Actions.MoveToWindow) {
             FileDocumentManager.getInstance().saveDocument(document ?: return@simple)
             HDevDesignerLauncher.getInstance(project).open(file)
@@ -384,6 +400,60 @@ class DesignEditor(private val project: Project, private val file: VirtualFile) 
         add(simple("Réglages", "Réglages du designer HDev", AllIcons.General.Settings) {
             ShowSettingsUtil.getInstance().showSettingsDialog(project, HDevDesignerConfigurable::class.java)
         })
+    }
+
+    /** Données de conception : ViewModel de la vue, exemplaire affiché sur la surface. */
+    private fun dataGroup() = DefaultActionGroup("Données de conception", true).apply {
+        templatePresentation.icon = AllIcons.Nodes.DataTables
+        templatePresentation.description = "ViewModel de la vue et données d'exemple affichées sur la surface"
+        add(object : DumbAwareAction("ViewModel de la vue…", "Choisir le ViewModel (x:DataType et Design.DataContext)", AllIcons.Nodes.Class) {
+            override fun actionPerformed(e: AnActionEvent) = chooseViewModel(e.inputEvent?.component as? JComponent ?: root)
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        })
+        add(object : DumbAwareToggleAction("Afficher les données de conception", "Remplir listes, grilles et textes liés avec un exemplaire du ViewModel", AllIcons.Nodes.DataTables) {
+            override fun isSelected(e: AnActionEvent) = state.getAsJsonObject("designData")?.get("enabled")?.asBoolean != false
+            override fun setSelected(e: AnActionEvent, selected: Boolean) = command("designData", selected)
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        })
+        add(object : DumbAwareAction("Régénérer les données", "Recréer l'exemplaire du ViewModel (après une recompilation)", AllIcons.Actions.Refresh) {
+            override fun actionPerformed(e: AnActionEvent) = command("designData")
+            override fun update(e: AnActionEvent) { e.presentation.isEnabled = state.getAsJsonObject("designData")?.str("type") != null }
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        })
+    }
+
+    /** Liste des ViewModels du projet ; le choix écrit x:DataType et Design.DataContext dans la vue. */
+    private fun chooseViewModel(anchor: JComponent) {
+        val current = state.getAsJsonObject("designData")?.str("fullType")
+        val candidates = state.getAsJsonArray("viewModels")?.map { it.asJsonObject } ?: emptyList()
+        data class Vm(val id: String, val text: String, val icon: javax.swing.Icon?, val separator: String?)
+        val choices = mutableListOf<Vm>()
+        if (current != null) choices += Vm("", "Aucun (retirer le ViewModel)", AllIcons.Actions.Close, null)
+        candidates.forEachIndexed { i, c ->
+            val id = c.str("id") ?: return@forEachIndexed
+            choices += Vm(id, (if (id == current) "✓ " else "") + c.str("name") + "   " + c.str("namespace").orEmpty(), AllIcons.Nodes.Class,
+                if (i == 0) "ViewModels du projet" else null)
+        }
+        if (candidates.isEmpty()) {
+            com.intellij.openapi.ui.Messages.showInfoMessage(root,
+                "Aucun ViewModel trouvé dans les assemblages du projet. Compilez le projet (les classes nommées …ViewModel sont proposées), puis réessayez.",
+                "ViewModel de la vue")
+            return
+        }
+        val step = object : BaseListPopupStep<Vm>("ViewModel de la vue", choices) {
+            override fun getTextFor(value: Vm) = value.text
+            override fun getIconFor(value: Vm) = value.icon
+            override fun getSeparatorAbove(value: Vm) = value.separator?.let { ListSeparator(it) }
+            override fun isSpeedSearchEnabled() = true
+            override fun onChosen(selectedValue: Vm, finalChoice: Boolean): PopupStep<*>? = doFinalStep {
+                send(JsonObject().apply {
+                    addProperty("type", "command")
+                    addProperty("name", "setViewModel")
+                    addProperty("value", selectedValue.id)
+                })
+            }
+        }
+        JBPopupFactory.getInstance().createListPopup(step).showUnderneathOf(anchor)
     }
 
     /** Aligner et uniformiser une sélection multiple, sur l'élément principal (le dernier cliqué). */

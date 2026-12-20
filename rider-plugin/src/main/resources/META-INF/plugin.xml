@@ -20,6 +20,8 @@
           cadre), menu Aligner et même taille.</li>
       <li>Éditeurs de collections : onglets, items de liste, colonnes de grille.</li>
       <li>Les UserControls du projet (compilé) dans la boîte à outils.</li>
+      <li>Données de conception : listes, grilles et textes liés remplis d'après le ViewModel de
+          la vue ; sélecteur de liaison <code>{Binding …}</code> sur chaque propriété.</li>
       <li>Net sur les écrans HiDPI ; un seul processus designer pour toute la solution.</li>
       <li>La mise en forme du fichier est préservée : seuls les attributs touchés changent.</li>
       <li>Toujours possible : <b>Ouvrir dans le designer HDev</b> en fenêtre séparée (clic droit, menu Outils).</li>

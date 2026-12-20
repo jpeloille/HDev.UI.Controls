@@ -3,6 +3,11 @@ package fr.hdev.designer.embed
 import com.google.gson.JsonObject
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.ListSeparator
+import com.intellij.openapi.ui.popup.PopupStep
+import com.intellij.openapi.ui.popup.util.BaseListPopupStep
 import com.intellij.ui.JBColor
 import com.intellij.ui.SearchTextField
 import com.intellij.ui.components.JBCheckBox
@@ -34,6 +39,10 @@ import javax.swing.event.DocumentListener
  * gras, avec « × » pour la retirer ; sinon la valeur effective est en filigrane.
  * Une saisie est envoyée à l'hôte à Entrée ou à la sortie du champ ; une valeur refusée
  * revient en erreur sur le champ.
+ *
+ * Chaque ligne a un bouton de liaison : il propose les propriétés du ViewModel de la vue
+ * (celles du bon genre d'abord : collections pour ItemsSource, commandes pour Command) et
+ * écrit « {Binding Chemin} ». Une propriété liée a son nom en couleur d'accent.
  */
 class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLayout()) {
 
@@ -48,6 +57,13 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
 
     /** « Modifier… » d'une collection (onglets, items, colonnes) : ouvre son éditeur. */
     var onEditCollection: ((String) -> Unit)? = null
+
+    /** La vue n'a pas de ViewModel : le sélecteur de liaison propose d'en choisir un. */
+    var onChooseViewModel: ((JComponent) -> Unit)? = null
+
+    private data class Member(val path: String, val type: String, val kind: String)
+    private var members: List<Member> = emptyList()
+    private var sourceName: String? = null
     private val onlySet = JBCheckBox("Définies").apply { toolTipText = "N'afficher que les propriétés écrites dans le fichier" }
     private val rowsPanel = RowsPanel()
     private val rows = mutableListOf<Row>()
@@ -87,6 +103,10 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
 
     /** Message « state » de l'hôte. */
     fun update(state: JsonObject) {
+        val source = state.getAsJsonObject("bindingSource")
+        sourceName = source?.str("type")
+        members = source?.getAsJsonArray("members")?.map { it.asJsonObject }
+            ?.map { Member(it.str("path").orEmpty(), it.str("type").orEmpty(), it.str("kind") ?: "value") } ?: emptyList()
         val props = state.getAsJsonArray("properties")
         val type = state.str("selectionType")
         if (props == null || type == null) {
@@ -156,7 +176,7 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
                     foreground = UIUtil.getContextHelpForeground()
                     border = JBUI.Borders.empty(10, 0, 4, 0)
                 }
-                rowsPanel.add(label, GridBagConstraints().apply { gridx = 0; gridy = y++; gridwidth = 3; anchor = GridBagConstraints.WEST; fill = GridBagConstraints.HORIZONTAL })
+                rowsPanel.add(label, GridBagConstraints().apply { gridx = 0; gridy = y++; gridwidth = 4; anchor = GridBagConstraints.WEST; fill = GridBagConstraints.HORIZONTAL })
                 categoryLabels += cat to label
             }
             val row = Row(o)
@@ -187,7 +207,15 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
         var shown = true
         private var value: String? = null
         private var updating = false
-        private val label = JBLabel(if (name == "#text") "Texte" else name).apply { toolTipText = "$name : ${o.str("typeName")}" }
+        private val typeName: String = o.str("typeName").orEmpty()
+        var binding: String? = null
+        private val label = JBLabel(if (name == "#text") "Texte" else name).apply { toolTipText = "$name : $typeName" }
+        private val bind = JButton(GlyphIcon(GlyphIcon.LINK)).apply {
+            toolTipText = "Lier à une propriété du ViewModel"
+            isBorderPainted = false
+            isContentAreaFilled = false
+            preferredSize = Dimension(JBUI.scale(22), JBUI.scale(22))
+        }
         private val reset = JButton(AllIcons.Actions.Close).apply {
             toolTipText = "Retirer l'attribut (revenir à la valeur par défaut)"
             isBorderPainted = false
@@ -202,6 +230,7 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
         private val editor: JComponent
 
         init {
+            bind.addActionListener { showBindingPopup(this, bind) }
             when (kind) {
                 "bool" -> {
                     check = JBCheckBox().apply { addActionListener { if (!updating) commit(if (isSelected) "True" else "False") } }
@@ -250,6 +279,14 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
                 gridx = 1; gridy = y; weightx = 1.0; fill = GridBagConstraints.HORIZONTAL; insets = JBUI.insets(2, 0)
             })
             rowsPanel.add(reset, GridBagConstraints().apply { gridx = 2; gridy = y; insets = JBUI.insetsLeft(2) })
+            rowsPanel.add(bind, GridBagConstraints().apply { gridx = 3; gridy = y })
+        }
+
+        /** Le genre de membre qui convient : collection, commande ou valeur. */
+        fun wantedKind(): String = when {
+            name == "ItemsSource" || name == "Items" || listOf("IEnumerable", "IList", "Collection").any { typeName.contains(it) } -> "collection"
+            (name.endsWith("Command") || typeName.contains("ICommand")) && !name.endsWith("Parameter") -> "command"
+            else -> "value"
         }
 
         fun show(show: Boolean) {
@@ -257,14 +294,25 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
             label.isVisible = show
             editor.isVisible = show
             reset.isVisible = show && isSet
+            bind.isVisible = show
         }
 
         fun refresh(o: JsonObject) {
             value = o.str("value")
             isSet = value != null
+            binding = o.str("binding")
             val effective = o.str("effective")
             label.font = label.font.deriveFont(if (isSet) Font.BOLD else Font.PLAIN)
-            label.foreground = if (isSet) UIUtil.getLabelForeground() else UIUtil.getContextHelpForeground()
+            label.foreground = when {
+                binding != null -> PalettePanel.ACCENT
+                isSet -> UIUtil.getLabelForeground()
+                else -> UIUtil.getContextHelpForeground()
+            }
+            label.toolTipText = "$name : $typeName" + (binding?.let { " · lié à $it" + (effective?.let { e -> " ($e)" } ?: "") } ?: "")
+            bind.icon = GlyphIcon(GlyphIcon.LINK, if (binding != null) PalettePanel.ACCENT else null)
+            bind.toolTipText = binding?.let { "Lié à $it : changer ou retirer la liaison" } ?: "Lier à une propriété du ViewModel"
+            check?.isEnabled = binding == null
+            combo?.isEnabled = binding == null
             reset.isVisible = shown && isSet
             updating = true
             try {
@@ -290,7 +338,7 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
             commit(typed.ifEmpty { null })
         }
 
-        private fun commit(newValue: String?) {
+        fun commit(newValue: String?) {
             if (newValue == value) return
             sink(JsonObject().apply {
                 addProperty("type", "set")
@@ -310,6 +358,54 @@ class PropertiesPanel(private val sink: (JsonObject) -> Unit) : JPanel(BorderLay
             text?.putClientProperty("JComponent.outline", null)
             text?.toolTipText = null
         }
+    }
+
+    private class Choice(
+        val text: String,
+        val icon: javax.swing.Icon?,
+        val separator: String? = null,
+        val run: () -> Unit,
+    )
+
+    /** Le sélecteur de liaison d'une ligne : membres du ViewModel, retirer, saisir un chemin. */
+    private fun showBindingPopup(row: Row, anchor: JComponent) {
+        val choices = mutableListOf<Choice>()
+        if (row.binding != null) choices += Choice("Retirer la liaison (${row.binding})", AllIcons.Actions.Close) { row.commit(null) }
+        if (members.isEmpty()) {
+            choices += Choice("Choisir le ViewModel de la vue…", AllIcons.Nodes.Class, "Aucun ViewModel déclaré") { onChooseViewModel?.invoke(anchor) }
+        } else {
+            val wanted = row.wantedKind()
+            val sorted = members.sortedBy { if (it.kind == wanted) 0 else 1 }
+            var previousFits: Boolean? = null
+            for (m in sorted) {
+                val fits = m.kind == wanted
+                val separator = when {
+                    previousFits == null -> sourceName ?: "ViewModel"
+                    previousFits && !fits -> "Autres propriétés"
+                    else -> null
+                }
+                previousFits = fits
+                val icon = when (m.kind) {
+                    "collection" -> AllIcons.Json.Array
+                    "command" -> AllIcons.Nodes.Function
+                    else -> AllIcons.Nodes.Property
+                }
+                val current = m.path == row.binding
+                choices += Choice((if (current) "✓ " else "") + "${m.path} : ${m.type}", icon, separator) { row.commit("{Binding ${m.path}}") }
+            }
+        }
+        choices += Choice("Saisir un chemin…", AllIcons.Actions.Edit, "") {
+            val path = Messages.showInputDialog(this, "Chemin de la liaison (par ex. Client.Nom) :", "Lier ${row.name}", null, row.binding ?: "", null)
+            if (!path.isNullOrBlank()) row.commit("{Binding ${path.trim()}}")
+        }
+        val step = object : BaseListPopupStep<Choice>("Lier ${if (row.name == "#text") "Texte" else row.name} à…", choices) {
+            override fun getTextFor(value: Choice) = value.text
+            override fun getIconFor(value: Choice) = value.icon
+            override fun getSeparatorAbove(value: Choice) = value.separator?.let { ListSeparator(it) }
+            override fun isSpeedSearchEnabled() = true
+            override fun onChosen(selectedValue: Choice, finalChoice: Boolean): PopupStep<*>? = doFinalStep { selectedValue.run() }
+        }
+        JBPopupFactory.getInstance().createListPopup(step).showUnderneathOf(anchor)
     }
 
     private class RowsPanel : JPanel(), Scrollable {

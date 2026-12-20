@@ -522,6 +522,18 @@ public sealed class EmbedSession
                 var which = (string?)value ?? "both";
                 Surface.MakeSameSize(which != "height", which != "width");
                 break;
+            case "designData":
+                if (value is JsonValue) Surface.UseDesignData = (bool?)value != false; else Surface.ResetDesignData();
+                QueueState();
+                break;
+            case "setViewModel":
+                if (Document is { } vmDoc)
+                {
+                    var id = (string?)value;
+                    var vm = string.IsNullOrEmpty(id) ? null : DesignData.ViewModelCandidates(Resolver.Assemblies).FirstOrDefault(t => t.FullName == id);
+                    if (vm != null || string.IsNullOrEmpty(id)) vmDoc.SetViewModel(vm == null ? null : Resolver.XamlNameFor(vm));
+                }
+                break;
             case "selectAll":
                 // Les enfants du conteneur de l'élément principal
                 if (Surface.SelectedElement is { } current && Document is { } d)
@@ -596,6 +608,7 @@ public sealed class EmbedSession
         };
         if (doc == null) return state;
 
+        AddDesignData(state, doc);
         state["outline"] = OutlineNode(doc.Root);
         var diagnostics = new JsonArray();
         foreach (var d in Surface.View?.Diagnostics ?? new List<DesignDiagnostic>()) diagnostics.Add(d.Message);
@@ -639,6 +652,40 @@ public sealed class EmbedSession
         _selectingFromCaret = true;
         try { Surface.SelectedElement = element; }
         finally { _selectingFromCaret = false; }
+    }
+
+    /// <summary>ViewModel, données de conception et chemins proposés au sélecteur de liaison.</summary>
+    private void AddDesignData(JsonObject state, DesignDocument doc)
+    {
+        var view = Surface.View;
+        var vmType = view?.DesignDataType ?? DesignData.ViewModelType(doc.Root, Resolver);
+        state["designData"] = new JsonObject
+        {
+            ["enabled"] = Surface.UseDesignData,
+            ["type"] = vmType?.Name,
+            ["fullType"] = vmType?.FullName,
+            ["error"] = view?.DesignDataError,
+            ["bindings"] = view?.BindingCount ?? 0,
+        };
+        if (vmType != null)
+        {
+            var members = new JsonArray();
+            foreach (var m in DesignData.Members(vmType))
+                members.Add(new JsonObject { ["path"] = m.Path, ["type"] = m.TypeName, ["kind"] = m.Kind });
+            state["bindingSource"] = new JsonObject { ["type"] = vmType.Name, ["members"] = members };
+        }
+        var candidates = new JsonArray();
+        foreach (var t in DesignData.ViewModelCandidates(Resolver.Assemblies.Where(a => !IsFrameworkAssembly(a))))
+            candidates.Add(new JsonObject { ["id"] = t.FullName, ["name"] = t.Name, ["namespace"] = t.Namespace });
+        state["viewModels"] = candidates;
+    }
+
+    private static bool IsFrameworkAssembly(System.Reflection.Assembly a)
+    {
+        var name = a.GetName().Name ?? "";
+        return name.StartsWith("Avalonia", StringComparison.Ordinal) || name.StartsWith("System", StringComparison.Ordinal)
+               || name.StartsWith("Microsoft", StringComparison.Ordinal)
+               || name is "HDev.UI.Controls" or "HDev.UI.DataGrid" or "HDev.UI.Designer" or "hdev-designer";
     }
 
     private void AddCollections(JsonObject state, DesignDocument doc, XElement owner)
@@ -693,7 +740,7 @@ public sealed class EmbedSession
         var rows = new JsonArray();
         var listed = new HashSet<string>();
 
-        void Add(string name, string category, Type valueType, DesignProperty? property)
+        void Add(string name, string category, Type valueType, DesignProperty? property, bool bindingOnly = false)
         {
             listed.Add(name);
             var underlying = Nullable.GetUnderlyingType(valueType) ?? valueType;
@@ -705,12 +752,14 @@ public sealed class EmbedSession
             {
                 ["name"] = name,
                 ["category"] = category,
-                ["kind"] = underlying == typeof(bool) ? "bool"
+                ["kind"] = bindingOnly ? "binding"
+                    : underlying == typeof(bool) ? "bool"
                     : underlying.IsEnum ? "enum"
                     : underlying == typeof(Color) || typeof(IBrush).IsAssignableFrom(underlying) ? "color"
                     : "text",
                 ["value"] = value,
-                ["effective"] = effective != null ? XamlValues.Format(effective) : null,
+                ["effective"] = effective != null ? Describe(effective) : null,
+                ["binding"] = value != null && XamlValues.IsMarkupExtension(value) ? DesignData.BindingPath(value) : null,
                 ["typeName"] = underlying.Name,
             };
             if (underlying.IsEnum)
@@ -724,14 +773,28 @@ public sealed class EmbedSession
 
         if (includeName) Add("x:Name", "", typeof(string), null);
         if (type != null)
+        {
             foreach (var p in PropertyCatalog.For(type, parentType))
                 Add(p.XamlName, p.Category, p.PropertyType, p);
+            // ItemsSource, SelectedItem, Command… : se lient, ne se saisissent pas
+            foreach (var p in PropertyCatalog.BindableOnly(type))
+                Add(p.XamlName, p.Category, p.PropertyType, p, bindingOnly: true);
+        }
         foreach (var attribute in DesignDocument.PropertyAttributes(element).ToList())
         {
             var name = DesignDocument.XamlNameOf(attribute);
             if (!listed.Contains(name)) Add(name, "Autres attributs", typeof(string), null);
         }
         return rows;
+    }
+
+    /// <summary>Valeur effective lisible : une collection liée s'affiche « 5 éléments ».</summary>
+    private static string? Describe(object value)
+    {
+        if (value is System.Collections.ICollection c) return $"{c.Count} élément{(c.Count > 1 ? "s" : "")}";
+        if (value is System.Windows.Input.ICommand) return "commande";
+        if (value is System.Collections.IEnumerable and not string) return "collection";
+        return XamlValues.Format(value);
     }
 
     private static JsonObject OutlineNode(XElement element)

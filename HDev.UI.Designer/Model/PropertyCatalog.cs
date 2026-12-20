@@ -61,7 +61,7 @@ public static class PropertyCatalog
     public const string CategoryAppearance = "Apparence";
     public const string CategoryBehavior = "Comportement";
 
-    public static readonly string[] CategoryOrder = { CategoryControl, CategoryLayout, CategoryAppearance, CategoryBehavior };
+    public static readonly string[] CategoryOrder = { CategoryControl, "Données", CategoryLayout, CategoryAppearance, CategoryBehavior };
 
     // Bruit pour un designer de vues : modèles, transformations, ressources…
     private static readonly HashSet<string> Hidden = new(StringComparer.Ordinal)
@@ -152,6 +152,39 @@ public static class PropertyCatalog
             .ToList();
         Cache[(type, parentType)] = ordered;
         return ordered;
+    }
+
+    public const string CategoryData = "Données";
+
+    private static readonly HashSet<string> BindableNames = new(StringComparer.Ordinal)
+    {
+        "ItemsSource", "SelectedItem", "SelectedItems", "SelectedValue", "Command", "CommandParameter",
+        "DataContext", "EditValue", "Content", "Value", "Source",
+    };
+
+    /// <summary>
+    /// Propriétés qui ne se saisissent pas en texte mais se lient au ViewModel : ItemsSource,
+    /// SelectedItem, Command, DataContext… (rubrique « Données » de l'inspecteur).
+    /// </summary>
+    public static IReadOnlyList<DesignProperty> BindableOnly(Type type)
+    {
+        EnsureRegistered(type);
+        var listed = For(type).Select(p => p.XamlName).ToHashSet(StringComparer.Ordinal);
+        var list = new List<DesignProperty>();
+        static bool DataType(Type t) => t == typeof(object) || typeof(System.Windows.Input.ICommand).IsAssignableFrom(t)
+                                        || t != typeof(string) && typeof(System.Collections.IEnumerable).IsAssignableFrom(t);
+        if (typeof(AvaloniaObject).IsAssignableFrom(type))
+            foreach (var p in AvaloniaPropertyRegistry.Instance.GetRegistered(type))
+                if (!p.IsReadOnly && BindableNames.Contains(p.Name) && !listed.Contains(p.Name) && list.All(x => x.XamlName != p.Name))
+                    list.Add(new DesignProperty(p.Name, p.PropertyType, CategoryData, p, null));
+        foreach (var pi in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (pi.GetIndexParameters().Length > 0 || pi.SetMethod?.IsPublic != true || IsAvaloniaAssembly(pi.DeclaringType)) continue;
+            if (listed.Contains(pi.Name) || list.Any(x => x.XamlName == pi.Name) || !DataType(pi.PropertyType)) continue;
+            if (!BindableNames.Contains(pi.Name) && pi.PropertyType == typeof(object)) continue;
+            list.Add(new DesignProperty(pi.Name, pi.PropertyType, CategoryData, null, pi));
+        }
+        return list.OrderBy(p => p.XamlName, StringComparer.Ordinal).ToList();
     }
 
     /// <summary>Une propriété par son nom XAML (attachée comprise : « Grid.Row »).</summary>

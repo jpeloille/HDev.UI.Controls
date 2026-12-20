@@ -36,6 +36,24 @@ Depuis la v0.5 :
   la boîte à outils (rubrique « Projet · Nom »), lus dans la dernière compilation (`bin/`) ; il
   faut donc avoir compilé au moins une fois. La vue ouverte ne se propose pas à elle-même.
 
+Depuis la v0.6 :
+
+- **Données de conception** : le ViewModel de la vue est lu dans `<Design.DataContext>`, dans
+  `d:DataContext="{d:DesignInstance vm:X}"` ou dans `x:DataType`. Le designer en crée un
+  exemplaire (constructeur sans paramètre ; ses propres données d'exemple sont gardées) et
+  remplit ce qui reste vide : noms, e-mails, villes, nombres, dates, et **5 éléments** dans
+  chaque collection vide. Les liaisons simples (`{Binding Chemin}`, `{CompiledBinding …}`)
+  sont appliquées sur la surface : listes et grilles apparaissent remplies, les textes liés
+  montrent une valeur. Rien n'est écrit dans le fichier. Bouton *Données de conception* de la
+  barre d'outils : afficher ou non, régénérer (après une recompilation), choisir le ViewModel.
+- **Sélecteur de liaison** : chaque propriété a un bouton « maillon » qui liste les propriétés
+  du ViewModel (un niveau de sous-propriétés compris), celles du bon genre en premier
+  (collections pour `ItemsSource`, commandes pour `Command`, valeurs sinon) ; le choix écrit
+  `{Binding Chemin}`. Une propriété liée a son nom en orange ; le maillon permet de retirer la
+  liaison ou de saisir un chemin. `ItemsSource`, `SelectedItem`, `Command`… apparaissent dans
+  une rubrique *Données*. Sans ViewModel, le maillon propose d'en choisir un parmi les classes
+  `…ViewModel` du projet compilé : le designer écrit `x:DataType` et `<Design.DataContext>`.
+
 ![Designer](../docs/designer/designer-clair.png)
 
 | Thème sombre | Mode *Partagé* (surface et XAML synchronisés) |
@@ -58,7 +76,7 @@ Depuis la v0.5 :
    ```
 
    puis *Settings › Plugins › ⚙ › Install Plugin from Disk…* →
-   `rider-plugin/build/distributions/hdev-designer-rider-0.5.0.zip`.
+   `rider-plugin/build/distributions/hdev-designer-rider-0.6.0.zip`.
 
    Si `hdev-designer` n'est pas dans le PATH (ni dans `~/.dotnet/tools`), indiquer la commande
    dans *Settings › Tools › HDev Designer* : un exécutable, ou le chemin de `hdev-designer.dll`
@@ -170,11 +188,14 @@ s'il est compilé en Debug).
 Captures de cette page : `hdev-designer vue.axaml --screenshot x.png --select 0/1/0/0
 [--dark] [--view design|partage|xaml] --width 1440 --height 900`.
 
-## Limites connues (v0.5)
+## Limites connues (v0.6)
 
 - Pas de copier/coller entre vues. Aligner ne déplace que les contrôles posés dans un Canvas.
 - Le contenu d'un onglet est dessiné mais ne se conçoit pas encore à la souris (XAML).
-- Les liaisons ne sont pas évaluées (pas de données de conception `d:DataContext`).
+- Données de conception : convertisseurs, `StringFormat`, ressources, `ElementName` et
+  `RelativeSource` ne sont pas évalués ; pour les propriétés non Avalonia (simples propriétés
+  C#), la valeur est lue sur le ViewModel de la vue, même sous un `DataContext` imbriqué. Le
+  ViewModel doit être compilé (dernière compilation dans `bin/`).
 - Onglet Rider : pas encore essayé dans un vrai Rider (testé de bout en bout par socket
   seulement). La surface est une image : pas d'infobulles Avalonia, et la saisie au clavier
   directement sur la surface se limite aux raccourcis d'édition.

@@ -22,6 +22,18 @@ public sealed class MaterializedView
     public Dictionary<XElement, Type?> Types { get; } = new();
     public List<DesignDiagnostic> Diagnostics { get; } = new();
 
+    /// <summary>ViewModel de la vue (données de conception), s'il est déclaré et trouvé.</summary>
+    public Type? DesignDataType { get; internal set; }
+
+    /// <summary>L'exemplaire rempli posé en DataContext de la racine.</summary>
+    public object? DesignDataContext { get; internal set; }
+
+    /// <summary>Pourquoi le ViewModel n'a pas pu être construit.</summary>
+    public string? DesignDataError { get; internal set; }
+
+    /// <summary>Nombre de liaisons évaluées sur la surface.</summary>
+    public int BindingCount { get; internal set; }
+
     /// <summary>Objets vivants des éléments de collection (onglets, colonnes…).</summary>
     public Dictionary<XElement, object> Items { get; } = new();
 
@@ -42,7 +54,15 @@ public sealed class DesignMaterializer
 {
     private readonly XamlTypeResolver _resolver;
 
+    private readonly Dictionary<Type, (object? Instance, string? Error)> _designData = new();
+
     public DesignMaterializer(XamlTypeResolver resolver) => _resolver = resolver;
+
+    /// <summary>Données de conception : liaisons évaluées sur un exemplaire rempli du ViewModel.</summary>
+    public bool UseDesignData { get; set; } = true;
+
+    /// <summary>Oublie les exemplaires construits (projet recompilé, rechargement demandé).</summary>
+    public void ResetDesignData() => _designData.Clear();
 
     public MaterializedView Build(DesignDocument document)
     {
@@ -50,6 +70,17 @@ public sealed class DesignMaterializer
         var rootType = _resolver.Resolve(rootElement.Name);
 
         var view = new MaterializedView();
+        if (UseDesignData && DesignData.ViewModelType(rootElement, _resolver) is { } vmType)
+        {
+            if (!_designData.TryGetValue(vmType, out var data))
+            {
+                var instance = DesignData.Create(vmType, out var error);
+                _designData[vmType] = data = (instance, error);
+            }
+            view.DesignDataType = vmType;
+            view.DesignDataContext = data.Instance;
+            view.DesignDataError = data.Error;
+        }
         if (rootType != null && typeof(Window).IsAssignableFrom(rootType))
         {
             // Une fenêtre ne s'imbrique pas : on la simule par un cadre de même taille
@@ -61,10 +92,12 @@ public sealed class DesignMaterializer
             // Width/Height d'une fenêtre décrivent sa zone cliente : la barre de titre simulée s'y ajoute
             if (!double.IsNaN(frame.Height)) frame.Height += DesignWindowFrame.TitleBarHeight;
             BuildChildren(view, rootElement, frame, typeof(ContentControl));
+            if (view.DesignDataContext != null) frame.DataContext = view.DesignDataContext;
             return view;
         }
 
         view.Root = Create(view, rootElement, parentType: null);
+        if (view.DesignDataContext != null) view.Root.DataContext = view.DesignDataContext;
         return view;
     }
 
@@ -190,7 +223,11 @@ public sealed class DesignMaterializer
                 if (attribute.Name.LocalName == "Name") control.Name = attribute.Value;
                 continue;
             }
-            if (XamlValues.IsMarkupExtension(attribute.Value)) continue;
+            if (XamlValues.IsMarkupExtension(attribute.Value))
+            {
+                if (view.DesignDataContext != null) ApplyBinding(view, element, control, type, parentType, DesignDocument.XamlNameOf(attribute), attribute.Value);
+                continue;
+            }
             if (control is DesignWindowFrame && attribute.Name.LocalName is "Title" or "WindowStartupLocation"
                     or "SizeToContent" or "CanResize" or "SystemDecorations" or "ExtendClientAreaToDecorationsHint"
                     or "Icon" or "ShowInTaskbar" or "Topmost" or "WindowState")
@@ -206,6 +243,46 @@ public sealed class DesignMaterializer
             if (!XamlValues.TryParse(attribute.Value, property.PropertyType, out var value, out var error)
                 || !property.TrySetValue(control, value))
                 view.Diagnostics.Add(new DesignDiagnostic(element, $"{element.Name.LocalName}.{xamlName} : {error ?? "valeur refusée"}"));
+        }
+    }
+
+    /// <summary>
+    /// Une liaison {Binding Chemin} : sur une propriété Avalonia, une vraie liaison (le DataContext
+    /// hérité de la racine est l'exemplaire du ViewModel) ; sur une propriété CLR, la valeur du
+    /// chemin lue sur l'exemplaire. Convertisseurs et ressources ne sont pas évalués.
+    /// </summary>
+    private void ApplyBinding(MaterializedView view, XElement element, Control control, Type type, Type? parentType, string xamlName, string text)
+    {
+        var path = DesignData.BindingPath(text);
+        if (path == null || xamlName == "DataContext" && path == ".") return;
+        try
+        {
+            var avalonia = !xamlName.Contains('.') && !xamlName.Contains(':')
+                ? AvaloniaPropertyRegistry.Instance.GetRegistered(type).FirstOrDefault(p => p.Name == xamlName && !p.IsReadOnly)
+                : ResolveProperty(element, type, parentType, xamlName)?.Avalonia;
+            if (avalonia != null)
+            {
+                control.Bind(avalonia, new Avalonia.Data.ReflectionBinding(path) { Mode = Avalonia.Data.BindingMode.OneWay });
+                view.BindingCount++;
+                return;
+            }
+            var clr = type.GetProperty(xamlName, BindingFlags.Public | BindingFlags.Instance);
+            if (clr?.SetMethod?.IsPublic != true) return;
+            var value = DesignData.Evaluate(view.DesignDataContext, path);
+            if (value == null || clr.PropertyType.IsInstanceOfType(value))
+            {
+                clr.SetValue(control, value);
+                view.BindingCount++;
+            }
+            else if (clr.PropertyType == typeof(string))
+            {
+                clr.SetValue(control, Convert.ToString(value, System.Globalization.CultureInfo.CurrentCulture));
+                view.BindingCount++;
+            }
+        }
+        catch (Exception ex)
+        {
+            view.Diagnostics.Add(new DesignDiagnostic(element, $"{element.Name.LocalName}.{xamlName} : liaison non évaluée ({(ex.InnerException ?? ex).Message})"));
         }
     }
 
