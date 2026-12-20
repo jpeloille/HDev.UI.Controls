@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>hdev-designer</AssemblyName>
+    <RootNamespace>HDev.UI.Designer.Host</RootNamespace>
+
+    <!-- Outil .NET global : dotnet tool install -g HDev.UI.Designer.Host → commande « hdev-designer »,
+         celle que le plugin Rider lance par défaut -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>hdev-designer</ToolCommandName>
+    <PackageId>HDev.UI.Designer.Host</PackageId>
+    <Version>0.6.0</Version>
+    <Description>Hôte du designer de vues HDev, lancé par le plugin Rider</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.3" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.3" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.3" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.3" />
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
+    <PackageReference Include="Avalonia.Skia" Version="12.1.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HDev.UI.Designer\HDev.UI.Designer.csproj" />
+  </ItemGroup>
+
+</Project>
