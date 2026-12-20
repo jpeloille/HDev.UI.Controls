@@ -31,7 +31,7 @@ designers DevExpress : **boîte à outils** à gauche, **surface** au centre, **
 ## Utiliser
 
 Sur un fichier `.axaml` : bandeau en haut de l'éditeur, clic droit (éditeur, onglet, vue
-Projet), menu *Tools*, → *Ouvrir dans le designer HDev* (sans raccourci par défaut : à associer dans Keymap si besoin).
+Projet), ou menu *Tools* → *Ouvrir dans le designer HDev* (sans raccourci par défaut : à associer dans Keymap si besoin).
 
 | Geste | Effet |
 |---|---|
