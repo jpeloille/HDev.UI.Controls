@@ -4,12 +4,14 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PackageId>HDev.UI.Designer</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Description>Designer visuel de vues .axaml pour HDev.UI.Controls (boîte à outils, surface, inspecteur)</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.1.3" />
+    <!-- Mode intégré à Rider : la surface est rendue hors écran et pilotée par messages -->
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
   </ItemGroup>
 
   <ItemGroup>

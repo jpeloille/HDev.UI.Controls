@@ -15,7 +15,9 @@ class HDevDesignerNotificationProvider : EditorNotificationProvider, DumbAware {
 
     override fun collectNotificationData(project: Project, file: VirtualFile): Function<in FileEditor, out JComponent?>? {
         if (!file.name.endsWith(".axaml", ignoreCase = true)) return null
-        if (!HDevDesignerSettings.getInstance().state.showBanner) return null
+        val options = HDevDesignerSettings.getInstance().state
+        // Le designer est déjà dans l'onglet du fichier : pas besoin de bandeau
+        if (options.embedEditor || !options.showBanner) return null
         val head = runCatching { String(file.contentsToByteArray().take(4096).toByteArray(), Charsets.UTF_8) }.getOrDefault("")
         if (!HostCommand.isViewContent(head)) return null
         return Function { editor ->

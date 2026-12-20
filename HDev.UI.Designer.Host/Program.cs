@@ -14,6 +14,7 @@ namespace HDev.UI.Designer.Host;
 /// hdev-designer — hôte du designer de vues, lancé par le plugin Rider.
 ///
 ///   hdev-designer [vue.axaml] [--probe &lt;dossier&gt;]… [--dark]
+///   hdev-designer --embed &lt;port&gt;     (intégré à Rider : surface hors écran, socket locale)
 ///   hdev-designer vue.axaml --screenshot apercu.png [--select 0/1] [--view design|partage|xaml] [--width 1400 --height 860]
 ///
 /// Dialogue avec l'IDE, une ligne par message :
@@ -37,6 +38,7 @@ public static class Program
             return 2;
         }
         if (Options.Screenshot != null) return Screenshot.Run(Options);
+        if (Options.EmbedPort != null) return Embedded.Run(Options.EmbedPort.Value);
 
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
@@ -60,7 +62,7 @@ public static class Program
 internal sealed class Options
 {
     public const string Usage =
-        "Usage : hdev-designer [vue.axaml] [--probe <dossier>]... [--dark] [--screenshot <png> [--select 0/1] [--view design|partage|xaml] [--width N --height N]]";
+        "Usage : hdev-designer [vue.axaml] [--probe <dossier>]... [--dark] | --embed <port> [--screenshot <png> [--select 0/1] [--view design|partage|xaml] [--width N --height N]]";
 
     public string? File { get; private set; }
     public List<string> ProbeDirectories { get; } = new();
@@ -71,6 +73,7 @@ internal sealed class Options
     public int Width { get; private set; } = 1400;
     public int Height { get; private set; } = 860;
     public string? Error { get; private set; }
+    public int? EmbedPort { get; private set; }
 
     public static Options Parse(string[] args)
     {
@@ -82,6 +85,12 @@ internal sealed class Options
             {
                 case "--probe":
                     if (Next() is { } dir) o.ProbeDirectories.Add(dir);
+                    break;
+                case "--embed":
+                    if (int.TryParse(Next(), NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is > 0 and < 65536)
+                        o.EmbedPort = port;
+                    else
+                        o.Error = "--embed attend un numéro de port";
                     break;
                 case "--dark":
                     o.Dark = true;

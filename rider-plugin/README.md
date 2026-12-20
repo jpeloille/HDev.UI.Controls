@@ -1,7 +1,8 @@
 # HDev Designer — plugin Rider
 
-Ouvre les vues `.axaml` dans le designer visuel HDev (`hdev-designer`) et recharge le fichier
-quand le designer enregistre. Documentation complète : [`../HDev.UI.Designer/README.md`](../HDev.UI.Designer/README.md).
+Ouvre les vues `.axaml` dans le designer visuel HDev, **dans l'onglet de l'éditeur** (palette,
+structure, propriétés en panneaux natifs ; surface rendue par `hdev-designer --embed`), ou dans
+la fenêtre séparée de `hdev-designer`. Documentation complète : [`../HDev.UI.Designer/README.md`](../HDev.UI.Designer/README.md).
 
 ```sh
 ./gradlew buildPlugin   # → build/distributions/hdev-designer-rider-<version>.zip
@@ -11,4 +12,8 @@ quand le designer enregistre. Documentation complète : [`../HDev.UI.Designer/RE
 
 - Cible : **Rider 2026.3+** (build 263), compilé contre Rider 2026.3.1, JDK 25.
 - Réglages : *Settings › Tools › HDev Designer* (commande, arguments, thème, bandeau).
-- `HostCommand.kt` est pur (testé) ; `HDevDesignerLauncher.kt` gère un processus par fichier.
+- `HostCommand.kt` est pur (testé) ; `HDevDesignerLauncher.kt` gère la fenêtre séparée.
+- `embed/` : `DesignEditorProvider` (onglet *HDev Designer* + texte), `DesignEditor`,
+  `DesignerConnection` (socket + processus), `SurfacePanel`, `PalettePanel`, `StructurePanel`,
+  `PropertiesPanel`, `EmbedWire` (trames, diff de texte), `SvgPath` (pictogrammes).
+- `./gradlew runIde -PrunIdeProject=/chemin` ouvre un projet dans le Rider de bac à sable.

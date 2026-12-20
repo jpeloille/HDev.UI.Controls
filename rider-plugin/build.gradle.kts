@@ -27,6 +27,13 @@ dependencies {
         }
     }
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.google.code.gson:gson:2.11.0")
+}
+
+tasks.test {
+    // Test de bout en bout avec le vrai hôte s'il est construit (dotnet build HDev.UI.Designer.Host)
+    val host = rootDir.resolve("../HDev.UI.Designer.Host/bin/Debug/net10.0/hdev-designer.dll")
+    if (host.isFile) systemProperty("hdev.host.dll", host.canonicalPath)
 }
 
 intellijPlatform {
@@ -41,4 +48,11 @@ intellijPlatform {
             untilBuild = provider { null }
         }
     }
+}
+
+// Essai manuel : ./gradlew runIde -PrunIdeProject=/chemin/du/projet
+tasks.runIde {
+    providers.gradleProperty("runIdeProject").orNull?.let { args(it) }
+    System.getenv("DISPLAY")?.let { environment("DISPLAY", it) }
+    jvmArgs("-Djava.awt.headless=false", "-Didea.trust.all.projects=true", "-Djb.consents.confirmation.enabled=false", "-Djb.privacy.policy.text=<!--999.999-->")
 }

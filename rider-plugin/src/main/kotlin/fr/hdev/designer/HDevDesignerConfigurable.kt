@@ -27,6 +27,11 @@ class HDevDesignerConfigurable : BoundConfigurable("HDev Designer") {
                 .comment(HDevDesignerBundle.message("settings.args.comment"))
         }
         row {
+            checkBox(HDevDesignerBundle.message("settings.embed"))
+                .bindSelected({ options.embedEditor }, { options.embedEditor = it })
+                .comment(HDevDesignerBundle.message("settings.embed.comment"))
+        }
+        row {
             checkBox(HDevDesignerBundle.message("settings.followTheme"))
                 .bindSelected({ options.followIdeTheme }, { options.followIdeTheme = it })
         }

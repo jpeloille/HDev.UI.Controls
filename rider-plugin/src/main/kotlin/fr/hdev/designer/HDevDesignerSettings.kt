@@ -16,6 +16,8 @@ class HDevDesignerSettings : SimplePersistentStateComponent<HDevDesignerSettings
         var extraArguments by string("")
         var followIdeTheme by property(true)
         var showBanner by property(true)
+        /** Le designer s'ouvre dans l'onglet du fichier .axaml (sinon : fenêtre séparée seulement). */
+        var embedEditor by property(true)
     }
 
     companion object {

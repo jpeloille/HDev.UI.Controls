@@ -9,12 +9,13 @@
     redimensionnement, pose par clic ou par tracé), arborescence de la vue et inspecteur
     de propriétés.</p>
     <ul>
-      <li><b>Ouvrir dans le designer HDev</b> sur un fichier <code>.axaml</code> (menu contextuel,
-      onglet, menu Outils, ou bandeau en haut de l'éditeur).</li>
-      <li>Le designer enregistre dans le fichier ; Rider le recharge aussitôt.</li>
-      <li>Les modifications faites dans Rider sont suivies par le designer tant qu'il n'a rien
-      de non enregistré.</li>
+      <li>Les vues <code>.axaml</code> s'ouvrent <b>dans l'onglet de l'éditeur</b> : texte, partagé ou
+      design (boutons en haut à droite). Boîte à outils, structure et propriétés sont des panneaux
+      Rider ; la surface est dessinée par l'hôte avec les vrais contrôles HDev.</li>
+      <li>Ce que fait la surface est écrit dans le document de Rider (Ctrl+Z l'annule) ; ce qu'on
+      tape dans le texte revient sur la surface.</li>
       <li>La mise en forme du fichier est préservée : seuls les attributs touchés changent.</li>
+      <li>Toujours possible : <b>Ouvrir dans le designer HDev</b> en fenêtre séparée (clic droit, menu Outils).</li>
     </ul>
     <p>Prérequis : l'outil <code>hdev-designer</code>
     (<code>dotnet tool install -g HDev.UI.Designer.Host</code>), ou son chemin dans
@@ -32,6 +33,7 @@
                                  instance="fr.hdev.designer.HDevDesignerConfigurable"
                                  id="fr.hdev.designer.settings"
                                  displayName="HDev Designer"/>
+        <fileEditorProvider implementation="fr.hdev.designer.embed.DesignEditorProvider"/>
         <editorNotificationProvider implementation="fr.hdev.designer.HDevDesignerNotificationProvider"/>
         <notificationGroup id="HDev Designer" displayType="BALLOON"/>
     </extensions>

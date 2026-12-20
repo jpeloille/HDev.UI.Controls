@@ -27,8 +27,33 @@ object HostCommand {
         home: String,
         isWindows: Boolean,
     ): List<String>? {
+        val head = resolve(command, findInPath, exists, home, isWindows) ?: return null
+        return head + file + (if (dark) listOf("--dark") else emptyList()) + extraArguments
+    }
+
+    /** Commande du mode intégré : l'hôte se connecte à la socket locale [port] ouverte par le plugin. */
+    fun buildEmbed(
+        command: String?,
+        port: Int,
+        findInPath: (String) -> String?,
+        exists: (String) -> Boolean,
+        home: String,
+        isWindows: Boolean,
+    ): List<String>? {
+        val head = resolve(command, findInPath, exists, home, isWindows) ?: return null
+        return head + listOf("--embed", port.toString())
+    }
+
+    /** L'exécutable (ou « dotnet hdev-designer.dll ») désigné par le réglage, null s'il est introuvable. */
+    fun resolve(
+        command: String?,
+        findInPath: (String) -> String?,
+        exists: (String) -> Boolean,
+        home: String,
+        isWindows: Boolean,
+    ): List<String>? {
         val cmd = command?.trim().orEmpty().ifEmpty { DEFAULT_COMMAND }
-        val head: List<String> = when {
+        return when {
             cmd.endsWith(".dll", ignoreCase = true) ->
                 if (exists(cmd)) listOf(findInPath("dotnet") ?: "dotnet", cmd) else return null
             cmd.contains('/') || cmd.contains('\\') ->
@@ -40,7 +65,6 @@ object HostCommand {
                 listOf(inPath ?: dotnetTool.takeIf(exists) ?: return null)
             }
         }
-        return head + file + (if (dark) listOf("--dark") else emptyList()) + extraArguments
     }
 
     /** Cherche un exécutable dans les dossiers du PATH (sous Windows, essaie aussi .exe et .cmd). */

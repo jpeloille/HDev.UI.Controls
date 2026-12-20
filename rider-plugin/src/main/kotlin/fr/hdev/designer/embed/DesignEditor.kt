@@ -1,0 +1,305 @@
+package fr.hdev.designer.embed
+
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionUpdateThread
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.KeyboardShortcut
+import com.intellij.openapi.command.WriteCommandAction
+import com.intellij.openapi.editor.Document
+import com.intellij.openapi.editor.event.DocumentEvent
+import com.intellij.openapi.editor.event.DocumentListener
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.fileEditor.FileEditorState
+import com.intellij.openapi.options.ShowSettingsUtil
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.DumbAwareToggleAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.UserDataHolderBase
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.JBColor
+import com.intellij.ui.OnePixelSplitter
+import com.intellij.ui.components.ActionLink
+import com.intellij.ui.components.JBLabel
+import com.intellij.util.Alarm
+import com.intellij.util.ui.JBUI
+import com.intellij.util.ui.UIUtil
+import fr.hdev.designer.HDevDesignerConfigurable
+import fr.hdev.designer.HDevDesignerLauncher
+import fr.hdev.designer.HDevDesignerSettings
+import java.awt.BorderLayout
+import java.awt.FlowLayout
+import java.awt.event.HierarchyEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
+import java.beans.PropertyChangeListener
+import javax.swing.JComponent
+import javax.swing.JPanel
+import javax.swing.KeyStroke
+
+/**
+ * Le designer dans l'onglet du fichier .axaml : boîte à outils à gauche, surface diffusée
+ * par l'hôte au centre (barre d'outils, fil d'Ariane, barre d'état), structure et
+ * propriétés à droite. Le texte reste celui de l'éditeur Rider : ce que fait la surface
+ * y est écrit comme une commande (Ctrl+Z de Rider l'annule), ce qu'on y tape revient
+ * sur la surface après une courte pause.
+ */
+class DesignEditor(private val project: Project, private val file: VirtualFile) :
+    UserDataHolderBase(), FileEditor, DesignerConnection.Listener {
+
+    private val document: Document? = FileDocumentManager.getInstance().getDocument(file)
+    private val connection = DesignerConnection(this, file.parent?.path)
+    private val surface = SurfacePanel(::send)
+    private val palette = PalettePanel(::send)
+    private val structure = StructurePanel(::send)
+    private val properties = PropertiesPanel(::send)
+    private val breadcrumb = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(2), JBUI.scale(3)))
+    private val status = JBLabel()
+    private val textAlarm = Alarm(Alarm.ThreadToUse.SWING_THREAD, this)
+    private val root = JPanel(BorderLayout())
+    private var started = false
+    private var connected = false
+    private var applyingHostText = false
+    private var state = JsonObject()
+    private var dark = HDevDesignerSettings.getInstance().state.followIdeTheme && !JBColor.isBright()
+    private var parseError: String? = null
+
+    init {
+        Disposer.register(this, connection)
+
+        val center = JPanel(BorderLayout())
+        val toolbar = ActionManager.getInstance().createActionToolbar("HDevDesigner", toolbarActions(), true)
+        toolbar.targetComponent = surface
+        center.add(toolbar.component.apply { border = JBUI.Borders.customLineBottom(JBColor.border()) }, BorderLayout.NORTH)
+        center.add(surface, BorderLayout.CENTER)
+        val bottom = JPanel(BorderLayout()).apply {
+            border = JBUI.Borders.customLineTop(JBColor.border())
+            add(breadcrumb, BorderLayout.NORTH)
+            add(status.apply { border = JBUI.Borders.empty(2, 8, 3, 8); foreground = UIUtil.getContextHelpForeground() }, BorderLayout.SOUTH)
+        }
+        center.add(bottom, BorderLayout.SOUTH)
+
+        val right = OnePixelSplitter(true, 0.4f).apply {
+            firstComponent = structure
+            secondComponent = properties
+        }
+        val inner = OnePixelSplitter(false, 0.72f).apply {
+            firstComponent = center
+            secondComponent = right
+        }
+        val outer = OnePixelSplitter(false, 0.17f).apply {
+            firstComponent = palette
+            secondComponent = inner
+            setHonorComponentsMinimumSize(true)
+        }
+        root.add(outer, BorderLayout.CENTER)
+
+        installShortcuts()
+        surface.onResize = { w, h ->
+            if (connected) send(JsonObject().apply { addProperty("type", "resize"); addProperty("width", w); addProperty("height", h) })
+        }
+
+        document?.addDocumentListener(object : DocumentListener {
+            override fun documentChanged(event: DocumentEvent) {
+                if (applyingHostText || !connected) return
+                textAlarm.cancelAllRequests()
+                textAlarm.addRequest({ sendText() }, 350)
+            }
+        }, this)
+
+        // L'hôte ne démarre que quand l'onglet est affiché pour la première fois
+        root.addHierarchyListener { e ->
+            if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && root.isShowing) start()
+        }
+    }
+
+    private fun start() {
+        if (started) return
+        started = true
+        connection.start()
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // LIAISON
+    // ═══════════════════════════════════════════════════════════════
+
+    private fun send(message: JsonObject) = connection.send(message)
+
+    private fun command(name: String, value: Boolean? = null) = send(JsonObject().apply {
+        addProperty("type", "command")
+        addProperty("name", name)
+        if (value != null) addProperty("value", value)
+    })
+
+    override fun connected() {
+        connected = true
+        surface.placeholder = "Chargement de la vue…"
+        send(JsonObject().apply {
+            addProperty("type", "open")
+            addProperty("path", file.path)
+            addProperty("text", document?.text ?: String(file.contentsToByteArray(), file.charset))
+            addProperty("width", surface.width.coerceAtLeast(200))
+            addProperty("height", surface.height.coerceAtLeast(200))
+            addProperty("dark", dark)
+        })
+    }
+
+    override fun message(message: HostMessage.Json) {
+        val body = message.body
+        when (message.type) {
+            "catalog" -> palette.setCatalog(body)
+            "state" -> applyState(body)
+            "text" -> applyHostText(body.str("text") ?: return)
+            "propertyError" -> properties.error(body.str("name") ?: return, body.str("message").orEmpty())
+            "parseError" -> { parseError = body.str("message"); updateStatus() }
+        }
+    }
+
+    override fun frame(frame: HostMessage.Frame) = surface.apply(frame)
+
+    override fun failed(detail: String) {
+        connected = false
+        surface.placeholder = if (detail == DesignerConnection.NOT_FOUND)
+            "L'outil hdev-designer est introuvable.\n" +
+                "Installez-le : dotnet tool install -g HDev.UI.Designer.Host\n" +
+                "ou indiquez son chemin dans Réglages › Outils › HDev Designer."
+        else detail.trim()
+    }
+
+    private fun sendText() {
+        val text = document?.text ?: return
+        send(JsonObject().apply { addProperty("type", "text"); addProperty("text", text) })
+    }
+
+    /** Une modification faite sur la surface : écrite dans le document de Rider, en une commande annulable. */
+    private fun applyHostText(text: String) {
+        val doc = document ?: return
+        val change = TextDiff.between(doc.immutableCharSequence, text) ?: return
+        if (!doc.isWritable) {
+            status.text = "Fichier en lecture seule : la modification n'est pas enregistrée"
+            return
+        }
+        WriteCommandAction.runWriteCommandAction(project, "HDev Designer", "HDev Designer", {
+            applyingHostText = true
+            try {
+                doc.replaceString(change.start, change.endInOld, change.text)
+            } finally {
+                applyingHostText = false
+            }
+        })
+    }
+
+    private fun applyState(body: JsonObject) {
+        state = body
+        palette.setArmed(body.str("tool"))
+        structure.update(body)
+        properties.update(body)
+        updateBreadcrumb()
+        updateStatus()
+    }
+
+    private fun updateBreadcrumb() {
+        breadcrumb.removeAll()
+        val chain = state.getAsJsonArray("chain") ?: JsonArray()
+        if (chain.isEmpty) breadcrumb.add(JBLabel("Aucune sélection").apply { foreground = UIUtil.getContextHelpForeground() })
+        chain.forEachIndexed { i, element ->
+            val o = element.asJsonObject
+            val name = o.str("name").orEmpty()
+            if (i == chain.size() - 1) {
+                breadcrumb.add(JBLabel(name).apply { foreground = PalettePanel.ACCENT })
+            } else {
+                breadcrumb.add(ActionLink(name) {
+                    send(JsonObject().apply { addProperty("type", "select"); add("path", o.get("path")) })
+                })
+                breadcrumb.add(JBLabel("›").apply { foreground = UIUtil.getContextHelpForeground() })
+            }
+        }
+        breadcrumb.revalidate()
+        breadcrumb.repaint()
+    }
+
+    private fun updateStatus() {
+        val parts = mutableListOf<String>()
+        parseError?.let { parts += it }
+        state.str("selectionType")?.let { type ->
+            parts += "Sélection : $type" + (state.str("selectionName")?.let { " · $it" } ?: "")
+        }
+        state.str("geometry")?.let { parts += it }
+        state.getAsJsonArray("diagnostics")?.takeIf { !it.isEmpty }?.let { parts += "${it.size()} avertissement(s) : ${it[0].asString}" }
+        parts += if (state.get("snap")?.asBoolean != false) "Aimanter : 4 px" else "Aimantation désactivée"
+        parts += "Zoom " + Math.round((state.get("zoom")?.asDouble ?: 1.0) * 100) + " %"
+        status.text = parts.joinToString("   ·   ")
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // ACTIONS
+    // ═══════════════════════════════════════════════════════════════
+
+    private fun toolbarActions() = DefaultActionGroup().apply {
+        add(simple("Supprimer", "Supprimer la sélection (Suppr)", AllIcons.General.Remove) { command("delete") })
+        add(simple("Dupliquer", "Dupliquer la sélection (Ctrl+D)", AllIcons.Actions.Copy) { command("duplicate") })
+        addSeparator()
+        add(simple("Zoom arrière", "Zoom arrière (Ctrl+molette)", AllIcons.General.ZoomOut) { command("zoomOut") })
+        add(simple("Zoom 100 %", "Revenir à 100 %", AllIcons.General.ActualZoom) { command("zoomReset") })
+        add(simple("Zoom avant", "Zoom avant (Ctrl+molette)", AllIcons.General.ZoomIn) { command("zoomIn") })
+        addSeparator()
+        add(object : DumbAwareToggleAction("Aimanter", "Aimanter positions et tailles sur 4 px (Canvas)", AllIcons.Graph.SnapToGrid) {
+            override fun isSelected(e: AnActionEvent) = state.get("snap")?.asBoolean != false
+            override fun setSelected(e: AnActionEvent, selected: Boolean) = command("snap", selected)
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        })
+        add(object : DumbAwareToggleAction("Thème sombre", "Prévisualiser la vue en thème sombre", AllIcons.Actions.Preview) {
+            override fun isSelected(e: AnActionEvent) = dark
+            override fun setSelected(e: AnActionEvent, selected: Boolean) {
+                dark = selected
+                send(JsonObject().apply { addProperty("type", "theme"); addProperty("dark", selected) })
+            }
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        })
+        addSeparator()
+        add(simple("Ouvrir dans une fenêtre", "Ouvrir ce fichier dans le designer en fenêtre séparée", AllIcons.Actions.MoveToWindow) {
+            FileDocumentManager.getInstance().saveDocument(document ?: return@simple)
+            HDevDesignerLauncher.getInstance(project).open(file)
+        })
+        add(simple("Réglages", "Réglages du designer HDev", AllIcons.General.Settings) {
+            ShowSettingsUtil.getInstance().showSettingsDialog(project, HDevDesignerConfigurable::class.java)
+        })
+    }
+
+    private fun simple(text: String, description: String, icon: javax.swing.Icon, run: () -> Unit) =
+        object : DumbAwareAction(text, description, icon) {
+            override fun actionPerformed(e: AnActionEvent) = run()
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        }
+
+    /** Suppr, Ctrl+D et Échap sur la surface : prioritaires sur les actions de Rider du même raccourci. */
+    private fun installShortcuts() {
+        fun bind(stroke: KeyStroke, run: () -> Unit) =
+            simple("", "", AllIcons.Empty) { run() }.registerCustomShortcutSet(CustomShortcutSet(KeyboardShortcut(stroke, null)), surface, this)
+        bind(KeyStroke.getKeyStroke(KeyEvent.VK_DELETE, 0)) { command("delete") }
+        bind(KeyStroke.getKeyStroke(KeyEvent.VK_BACK_SPACE, 0)) { command("delete") }
+        bind(KeyStroke.getKeyStroke(KeyEvent.VK_D, InputEvent.CTRL_DOWN_MASK)) { command("duplicate") }
+        bind(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0)) { command("escape") }
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // FILE EDITOR
+    // ═══════════════════════════════════════════════════════════════
+
+    override fun getComponent(): JComponent = root
+    override fun getPreferredFocusedComponent(): JComponent = surface
+    override fun getName(): String = "HDev Designer"
+    override fun setState(state: FileEditorState) {}
+    override fun isModified(): Boolean = false
+    override fun isValid(): Boolean = file.isValid
+    override fun addPropertyChangeListener(listener: PropertyChangeListener) {}
+    override fun removePropertyChangeListener(listener: PropertyChangeListener) {}
+    override fun getFile(): VirtualFile = file
+    override fun dispose() {}
+}
