@@ -1,0 +1,52 @@
+<idea-plugin>
+    <id>fr.hdev.designer</id>
+    <name>HDev Designer</name>
+    <vendor>HDev</vendor>
+
+    <description><![CDATA[
+    <p>Designer visuel de vues Avalonia pour la suite <b>HDev.UI.Controls</b>, façon DevExpress :
+    boîte à outils des contrôles HDev, surface de conception (sélection, déplacement,
+    redimensionnement, pose par clic ou par tracé), arborescence de la vue et inspecteur
+    de propriétés.</p>
+    <ul>
+      <li><b>Ouvrir dans le designer HDev</b> sur un fichier <code>.axaml</code> (menu contextuel,
+      onglet, menu Outils, ou bandeau en haut de l'éditeur).</li>
+      <li>Le designer enregistre dans le fichier ; Rider le recharge aussitôt.</li>
+      <li>Les modifications faites dans Rider sont suivies par le designer tant qu'il n'a rien
+      de non enregistré.</li>
+      <li>La mise en forme du fichier est préservée : seuls les attributs touchés changent.</li>
+    </ul>
+    <p>Prérequis : l'outil <code>hdev-designer</code>
+    (<code>dotnet tool install -g HDev.UI.Designer.Host</code>), ou son chemin dans
+    <i>Réglages › Outils › HDev Designer</i>.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.rider</depends>
+
+    <resource-bundle>messages.HDevDesignerBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="fr.hdev.designer.HDevDesignerSettings"/>
+        <applicationConfigurable parentId="tools"
+                                 instance="fr.hdev.designer.HDevDesignerConfigurable"
+                                 id="fr.hdev.designer.settings"
+                                 displayName="HDev Designer"/>
+        <editorNotificationProvider implementation="fr.hdev.designer.HDevDesignerNotificationProvider"/>
+        <notificationGroup id="HDev Designer" displayType="BALLOON"/>
+    </extensions>
+
+    <actions>
+        <action id="fr.hdev.designer.Open"
+                class="fr.hdev.designer.OpenInHDevDesignerAction"
+                text="Ouvrir dans le designer HDev"
+                description="Concevoir cette vue .axaml dans le designer visuel HDev"
+                icon="/icons/hdevDesigner.svg">
+            <keyboard-shortcut keymap="$default" first-keystroke="control alt shift D"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="after" relative-to-action="OpenInBrowser"/>
+            <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="first"/>
+        </action>
+    </actions>
+</idea-plugin>

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PackageId>HDev.UI.Designer</PackageId>
+    <Version>0.1.0</Version>
+    <Description>Designer visuel de vues .axaml pour HDev.UI.Controls (boîte à outils, surface, inspecteur)</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\HDev.UI.Controls\HDev.UI.Controls.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HDev.UI.Designer.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,117 @@
+# HDev Designer — designer visuel de vues
+
+Concevoir une vue Avalonia (`.axaml`) à la souris, avec les contrôles HDev, comme dans les
+designers DevExpress : **boîte à outils** à gauche, **surface** au centre, **structure** et
+**inspecteur de propriétés** à droite. Ouvert depuis Rider par le plugin `rider-plugin/`.
+
+![Designer](../docs/designer/designer-clair.png)
+
+## Installer
+
+1. **L'hôte** (outil .NET global, commande `hdev-designer`) :
+
+   ```sh
+   dotnet pack HDev.UI.Designer.Host -c Release -o ./artifacts/nupkg
+   dotnet tool install -g HDev.UI.Designer.Host --add-source ./artifacts/nupkg
+   ```
+
+2. **Le plugin Rider** (Rider 2026.3 ou plus récent) :
+
+   ```sh
+   cd rider-plugin && ./gradlew buildPlugin     # JDK 25 requis
+   ```
+
+   puis *Settings › Plugins › ⚙ › Install Plugin from Disk…* →
+   `rider-plugin/build/distributions/hdev-designer-rider-0.1.0.zip`.
+
+   Si `hdev-designer` n'est pas dans le PATH (ni dans `~/.dotnet/tools`), indiquer la commande
+   dans *Settings › Tools › HDev Designer* : un exécutable, ou le chemin de `hdev-designer.dll`
+   (lancé avec `dotnet`).
+
+## Utiliser
+
+Sur un fichier `.axaml` : bandeau en haut de l'éditeur, clic droit (éditeur, onglet, vue
+Projet), menu *Tools*, ou **Ctrl+Alt+Maj+D** → *Ouvrir dans le designer HDev*.
+
+| Geste | Effet |
+|---|---|
+| Clic sur un contrôle | Sélection (aussi par l'arbre *Structure*) |
+| Glisser | Déplacer : dans un Canvas, au pixel (aimanté 4 px) ; dans un StackPanel/WrapPanel/DockPanel, réordonner ; dans une Grid, choisir la cellule ; vers un autre conteneur, re-parenter |
+| Poignées | Redimensionner (Width/Height, et Canvas.Left/Top par les bords gauche/haut) |
+| Clic sur un outil, puis clic ou tracé sur la surface | Poser le contrôle (tracé = taille, dans un Canvas) ; Maj garde l'outil |
+| Double-clic sur un outil | Insérer dans le conteneur sélectionné |
+| Suppr · Ctrl+D · flèches (Maj ×10) · Échap | Supprimer · dupliquer · décaler dans un Canvas · remonter au parent / lâcher l'outil |
+| Ctrl+Z · Ctrl+Y · Ctrl+S | Annuler · rétablir · enregistrer (Rider recharge le fichier) |
+| Bouton *XAML* | Voir et modifier le XAML ; il est réappliqué en revenant à la surface |
+| Bouton *Sombre* | Prévisualiser la vue en thème sombre |
+
+L'inspecteur range les propriétés par rubrique (*Propriétés* du contrôle, *Disposition*,
+*Apparence*, *Comportement*) et propose les propriétés attachées du parent (`Grid.Row`,
+`Canvas.Left`, `DockPanel.Dock`). Une propriété posée est en gras avec un **×** pour la retirer ;
+une propriété non posée montre sa valeur effective en filigrane ; une saisie invalide passe le
+champ en erreur et n'écrit rien.
+
+Les modifications faites dans Rider pendant que le designer est ouvert sont reprises
+automatiquement (si le designer n'a rien de non enregistré).
+
+## Principes
+
+- **Les vrais contrôles.** La surface instancie `HDevButton`, `Grid`… et non une imitation :
+  le rendu est celui de l'application, au pixel. Les contrôles ne reçoivent pas la souris
+  (un bouton se sélectionne, il ne se clique pas).
+- **Le fichier est la vérité, et il reste propre.** Le document est l'arbre XML du fichier ;
+  `XamlSource` retient le texte brut de chaque balise, si bien qu'un fichier ouvert puis
+  enregistré est **identique octet pour octet**, et qu'une modification ne touche que
+  l'attribut concerné (alignement multi-lignes, guillemets, commentaires, fins de ligne CRLF
+  conservés). Diff git minimal.
+- **Ce qui n'est pas compris est préservé.** `{Binding}`, ressources, styles, éléments de
+  propriété : affichés dans l'inspecteur, jamais évalués, jamais perdus.
+- **Rien ne casse la vue.** Un type inconnu ou un contrôle qui lève à la construction devient
+  un cadre « ? Type » (placé quand même) et un avertissement dans la barre d'état.
+- **Une modification = une entrée d'annulation.** Pendant un glisser, seul le contrôle vivant
+  bouge ; le fichier change au relâcher.
+
+## Architecture
+
+| Fichier | Rôle |
+|---|---|
+| `Model/DesignDocument.cs` | Le fichier : insertion/retrait/déplacement/duplication avec indentation, attributs, annuler/rétablir par instantanés |
+| `Model/XamlSource.cs` | Lecture/écriture qui préserve la mise en forme d'origine |
+| `Model/XamlTypeResolver.cs` | Nom XAML ⇄ type CLR (`https://github.com/avaloniaui`, `clr-namespace:`, `using:`) ; assemblages de l'app cherchés dans son `bin/` |
+| `Model/XamlValues.cs` | Texte XAML ⇄ valeur typée, en culture invariante |
+| `Model/ControlCatalog.cs` | Boîte à outils (familles, valeurs posées par défaut), nature des conteneurs |
+| `Model/PropertyCatalog.cs` | Propriétés éditables d'un type (Avalonia + CLR), rubriques, propriétés attachées |
+| `Surface/DesignMaterializer.cs` | XML → contrôles vivants ; fenêtre simulée ; éléments inconnus |
+| `Surface/HDevDesignSurface.cs` | Géométrie, cibles de dépôt, commandes (poser, déplacer, supprimer, dupliquer, décaler) |
+| `Surface/DesignOverlay.cs` | Couche d'édition : souris, poignées, rendu des sélections et cibles |
+| `Inspector/HDevPropertyGrid.cs` | Inspecteur de propriétés |
+| `HDevViewDesigner.cs` | Le designer complet (barre d'outils, panneaux, raccourcis, fichier) |
+| `../HDev.UI.Designer.Host` | L'exécutable `hdev-designer` lancé par Rider |
+| `../rider-plugin` | Le plugin Rider (Kotlin) |
+
+Dialogue Rider ⇄ hôte, une ligne par message : l'hôte écrit `hdev-designer:ready` et
+`hdev-designer:saved <chemin>` sur sa sortie standard ; il lit `activate`, `reload` et `quit`
+sur son entrée standard.
+
+Capture hors écran (documentation, contrôle visuel) :
+
+```sh
+hdev-designer Vue.axaml --screenshot apercu.png [--select 0/1] [--dark] [--width 1400 --height 860]
+```
+
+## Tests
+
+`dotnet test HDev.UI.Designer.Tests` (60 tests : préservation du fichier, structure,
+annulation, catalogues, valeurs, et interactions réelles à la souris et au clavier sur
+Avalonia.Headless) ; `cd rider-plugin && ./gradlew test` (construction de la commande,
+protocole).
+
+## Limites connues (v0.1)
+
+- Pas de glisser-déposer *depuis* la boîte à outils : on arme l'outil puis on clique ou trace
+  (comme la boîte à outils WinForms), ou on double-clique.
+- Pas de multi-sélection ni de copier/coller entre vues.
+- L'édition des collections internes (onglets d'un `HDevTabControl`, items d'un
+  `HDevComboBox`, colonnes) passe encore par le XAML.
+- Les liaisons ne sont pas évaluées (pas de données de conception `d:DataContext`).
+- Le designer s'ouvre dans sa propre fenêtre, pas dans un onglet de l'éditeur Rider.

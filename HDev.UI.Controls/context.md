@@ -127,6 +127,14 @@ Hors cible Outlook — demande directe. Calibrage : brainstorming libre (éditio
 - **Grammaire d'édition** (souris seule, clavier seul, ou mixte) : Tab = enfant, Enter = frère (édition immédiate HDevTextBox in-place), Suppr, F2/double-clic, Espace = repli ; **pastille plier/déplier cliquable** sur le connecteur (compte de descendants repliés) ; badges de coin du nœud sélectionné : **« + » bas-extérieur** (ajout) et **« × » haut-extérieur** (suppression, racine exclue) — hors du couloir des connecteurs ; **clic droit = HDevContextMenu** complet ; drag d'un nœud = re-parentage (élastique vert/rouge, descendants interdits, `NodeReparenting` annulable) ; navigation flèches transposée par mode ; undo/redo instantanés ; `ZoomToFit`/`CenterOnRoot`/`ExportPng` (hors écran). Dark mode suivi.
 - Restes v2 : sérialisation (JSON + FreeMind .mm), notes/icônes par nœud, liens transverses, multi-sélection.
 
+## HDev Designer — designer visuel de vues + plugin Rider (20/12/2026, à valider visuellement)
+
+Demande : concevoir ses vues « comme DevExpress » (boîte à outils, surface, propriétés), **sous forme de plugin d'IDE, Rider uniquement** (décision du 20/12/2026). Architecture : seul un processus Avalonia sait dessiner les contrôles HDev (c'est aussi le principe du prévisualiseur Avalonia de Rider) → **`HDev.UI.Designer`** (bibliothèque : document, surface, inspecteur, contrôle `HDevViewDesigner`) + **`HDev.UI.Designer.Host`** (outil .NET `hdev-designer`) + **`rider-plugin/`** (Kotlin, ouvre le `.axaml` dans l'hôte, recharge le fichier à chaque enregistrement). Doc : `HDev.UI.Designer/README.md`.
+- **Fichier préservé octet pour octet** (`XamlSource`) : ouvrir/enregistrer sans modifier ne change rien ; une modification ne touche que l'attribut concerné. Bindings, styles, ressources, commentaires conservés, jamais évalués.
+- Surface sur les VRAIS contrôles (hit-test coupé) ; pose par outil armé (clic/tracé) ou double-clic ; déplacement Canvas (aimant 4 px) / réordonnancement des panneaux à flux / cellule de Grid / re-parentage ; poignées ; Suppr, Ctrl+D, flèches, Ctrl+Z/Y/S ; vue XAML éditable ; aperçu sombre. Inspecteur par rubriques + attachées du parent (`HDevPropertyGrid`, premier PropertyGrid de la suite — candidat à la promotion dans HDev.UI.Controls au 2ᵉ consommateur).
+- Tests : `HDev.UI.Designer.Tests` (60, dont interactions souris/clavier headless) ; `rider-plugin` `./gradlew test` (7).
+- Restes v0.2 : drag & drop depuis la boîte à outils, multi-sélection, éditeurs de collections (onglets, items, colonnes), `d:DataContext`, designer dans un onglet de l'éditeur Rider.
+
 ## HDevGantt → outil pro : feuille de route HDev.UI.Controls (posée le 14/07/2026)
 
 Contexte : projet **UGantt** (logiciel de gestion de projet pur, activités RDOV) à bâtir sur HDevGantt.
